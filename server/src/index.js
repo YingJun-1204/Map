@@ -3,6 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import compression from 'compression';
 import { config } from './config.js';
+import { demoFootprints } from './demo.js';
 import { db, nowIso, localDateString } from './db.js';
 import {
   authRequired, clearAuthCookie, currentUser, hashPassword,
@@ -258,6 +259,7 @@ app.get('/api/config', (req, res) => {
     appName: '漫迹',
     searchProvider: searchProvider(),
     emailEnabled: config.emailEnabled,
+    demoEnabled: !keySettingsEnabled,
     ...amapKeyInfo(),
   });
 });
@@ -382,8 +384,13 @@ app.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
 
 app.post('/api/auth/login', loginLimiter, (req, res, next) => {
   try {
-    const identifier = String(req.body?.username ?? '').trim(); // 网页版只接受邮箱；本地版接受用户名
+    const identifier = String(req.body?.username ?? '').trim();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    // 公开体验只返回静态样例，不签发令牌、不改写已有 Cookie，也不访问任何用户记录。
+    if (!keySettingsEnabled && identifier === 'demo') {
+      if (password !== 'demo') throw httpError(401, '体验账号或密码错误');
+      return res.json({ user: { id: 0, username: 'demo', email: '', demo: true }, footprints: demoFootprints });
+    }
     if (!identifier || !password) throw httpError(400, keySettingsEnabled ? '请输入用户名和密码' : '请输入邮箱和密码');
     const badCredential = keySettingsEnabled ? '用户名或密码错误' : '邮箱或密码错误';
     // 超长输入直接按错误凭据处理，避免对超大字符串做 scrypt 白白消耗 CPU
@@ -768,6 +775,12 @@ app.get('/api/reverse', authRequired, reverseLimiter, asyncRoute(async (req, res
 /* ------------------------------------------------------------------ */
 /* static files                                                        */
 /* ------------------------------------------------------------------ */
+
+if (!keySettingsEnabled) {
+  app.use('/api/demo/photos', express.static(path.join(config.serverRoot, 'seed', 'photos'), {
+    index: false, redirect: false, maxAge: '1d',
+  }));
+}
 
 // 上传文件名为随机串，内容不会被覆盖 → 可以放心长缓存
 app.use('/uploads', express.static(config.uploadsDir, {

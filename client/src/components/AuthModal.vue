@@ -5,10 +5,11 @@ import { api } from '../api.js';
 const props = defineProps({
   mode: { type: String, default: 'login' }, // 'login' | 'register' | 'reset' | 'local-reset'
   emailEnabled: { type: Boolean, default: false },
+  demoEnabled: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
   error: { type: String, default: '' },
 });
-const emit = defineEmits(['close', 'submit', 'switch']);
+const emit = defineEmits(['close', 'submit', 'switch', 'demo']);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const modeOf = (m) => {
@@ -122,7 +123,10 @@ function submit() {
   if (tab.value === 'login') {
     const id = username.value.trim();
     if (!id) { localError.value = props.emailEnabled ? '请输入邮箱' : '请输入用户名'; return; }
-    if (props.emailEnabled && !EMAIL_RE.test(id)) { localError.value = '请输入正确的邮箱地址'; return; }
+    if (props.emailEnabled && !EMAIL_RE.test(id) && !(props.demoEnabled && id === 'demo')) {
+      localError.value = '请输入正确的邮箱地址或体验账号 demo';
+      return;
+    }
     if (!password.value) { localError.value = '请输入密码'; return; }
     emit('submit', { mode: 'login', identifier: id, password: password.value });
     return;
@@ -184,7 +188,7 @@ function submit() {
 
       <div v-if="tab === 'login' || tab === 'register'" class="auth-tabs">
         <button type="button" :class="{ active: tab === 'login' }" @click="switchTab('login')">登录</button>
-        <button type="button" :class="{ active: tab === 'register' }" @click="switchTab('register')">注册</button>
+        <button v-if="emailEnabled || !demoEnabled" type="button" :class="{ active: tab === 'register' }" @click="switchTab('register')">注册</button>
       </div>
       <div v-else class="auth-reset-head">
         <button type="button" class="link-btn auth-back" :disabled="busy" @click="switchTab('login')">← 返回登录</button>
@@ -194,23 +198,23 @@ function submit() {
         <!-- 登录 -->
         <template v-if="tab === 'login'">
           <label class="field">
-            <span class="field-label">{{ emailEnabled ? '邮箱' : '用户名' }}</span>
+            <span class="field-label">{{ demoEnabled ? '邮箱或体验账号' : emailEnabled ? '邮箱' : '用户名' }}</span>
             <input
               v-model="username"
               type="text"
-              :maxlength="emailEnabled ? 254 : 20"
+              :maxlength="emailEnabled || demoEnabled ? 254 : 20"
               autocomplete="username"
-              :placeholder="emailEnabled ? '请输入邮箱' : '请输入用户名'"
+              :placeholder="demoEnabled ? '请输入邮箱或 demo' : emailEnabled ? '请输入邮箱' : '请输入用户名'"
             />
           </label>
           <label class="field">
             <span class="field-label">密码</span>
             <input v-model="password" type="password" maxlength="72" autocomplete="current-password" placeholder="请输入密码" />
           </label>
-          <div class="auth-links">
+          <div v-if="emailEnabled || !demoEnabled" class="auth-links">
             <button type="button" class="link-btn auth-forgot" :disabled="busy" @click="switchTab(emailEnabled ? 'reset' : 'local-reset')">忘记密码？</button>
           </div>
-          <p v-if="!emailEnabled" class="auth-hint">本地版忘记密码可直接在本机重置，无需邮箱。</p>
+          <p v-if="!emailEnabled && !demoEnabled" class="auth-hint">本地版忘记密码可直接在本机重置，无需邮箱。</p>
         </template>
 
         <!-- 注册：网页版邮箱 + 验证码；本地版用户名 -->
@@ -322,7 +326,12 @@ function submit() {
         </button>
       </form>
 
-      <p class="auth-note">
+      <div v-if="demoEnabled && tab === 'login'" class="demo-entry">
+        <button type="button" class="link-btn" :disabled="busy" @click="emit('demo')">免注册体验 →</button>
+        <span>账号和密码均为 <strong>demo</strong></span>
+        <p class="demo-note">体验数据仅在当前页面可见，刷新或退出后清空。</p>
+      </div>
+      <p v-else class="auth-note">
         <template v-if="tab === 'reset'">重置成功后将自动登录，其他设备上的旧登录会失效。</template>
         <template v-else-if="tab === 'local-reset'">本地账号与网页版账号相互独立，重置只影响这台电脑上的账号。</template>
         <template v-else-if="!emailEnabled">本地版账号与数据只保存在这台电脑上，网页版账号需在网页端单独注册。</template>

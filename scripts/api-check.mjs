@@ -88,6 +88,23 @@ check('缺失上传文件返回 404 JSON', (await call('/uploads/not-exist.jpg')
 {
   const cfg = await call('/api/config');
   check('config 暴露邮箱功能开关', cfg.status === 200 && cfg.data.emailEnabled === true);
+  check('网页版开启免注册体验', cfg.data.demoEnabled === true);
+}
+
+// 体验登录不应取得任何持久化权限，也不依赖开发种子账号。
+{
+  const demoLogin = (password) => call('/api/auth/login', { method: 'POST', json: { username: 'demo', password } });
+  check('体验密码错误被拒绝', (await demoLogin('wrong')).status === 401);
+  const demo = await demoLogin('demo');
+  check('体验登录只返回示例，不写入 Cookie', demo.status === 200 && demo.data.user?.demo && !demo.res.headers.has('set-cookie'));
+  const items = demo.data.footprints || [];
+  const photos = items.flatMap((fp) => fp.photos);
+  check('体验地图包含 11 条足迹和 6 张照片', items.length === 11 && photos.length === 6);
+  const images = await Promise.all(photos.flatMap((p) => [p.url, p.thumbUrl]).map((url) => fetch(BASE + url, { method: 'HEAD' })));
+  check('体验照片及缩略图可访问', images.length === 12 && images.every((r) => r.ok && r.headers.get('content-type') === 'image/jpeg'));
+  check('体验登录未创建正式会话', (await call('/api/auth/me')).data.user === null);
+  check('体验账号不能访问账号安全设置', (await call('/api/account/security')).status === 401);
+  check('体验账号不能写入真实足迹', (await call('/api/footprints', { method: 'POST', json: baseFields })).status === 401);
 }
 
 // 2. 邮箱验证码注册
