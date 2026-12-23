@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MapView from './components/MapView.vue';
 import SearchBar from './components/SearchBar.vue';
 import FootprintPanel from './components/FootprintPanel.vue';
@@ -13,6 +13,7 @@ import KeyNoticeModal from './components/KeyNoticeModal.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import RouteModal from './components/RouteModal.vue';
 import { api } from './api.js';
+import { applyRouteSelection, newestFirst, upsertSorted } from './footprints.js';
 import { saveDemoFootprint, releaseDemoPhotos } from './demo.js';
 import { guessCategory, formatBytes, categoryLabel } from './utils.js';
 
@@ -32,7 +33,8 @@ const config = ref({
   emailEnabled: false,
   demoEnabled: false,
 });
-const footprints = ref([]);
+// 按日期、id 倒序；修改时替换数组和变动的记录，避免深层代理所有照片。
+const footprints = shallowRef([]);
 const storage = ref(null); // { usedBytes, quotaBytes, unlimited, remainingBytes, percent, photoCount }
 const updateState = ref(null); // 桌面版自动更新状态
 const updateBusy = ref(false);
@@ -87,14 +89,14 @@ const years = computed(() => {
   return [...set].sort((a, b) => b.localeCompare(a));
 });
 
-const filteredFootprints = computed(() => footprints.value.filter((f) => {
+const hasFilter = computed(() => filters.year !== 'all' || filters.category !== 'all');
+const filteredFootprints = computed(() => !hasFilter.value ? footprints.value : footprints.value.filter((f) => {
   if (filters.year !== 'all' && !(f.visitDate || '').startsWith(filters.year)) return false;
   if (filters.category !== 'all' && f.category !== filters.category) return false;
   return true;
 }));
 
-const hasFilter = computed(() => filters.year !== 'all' || filters.category !== 'all');
-const routeSelectedCount = computed(() => footprints.value.filter((f) => f.inRoute !== false).length);
+const routeSelectedCount = computed(() => footprints.value.reduce((n, f) => n + Number(f.inRoute !== false), 0));
 const filterText = computed(() => [
   filters.year !== 'all' ? `${filters.year} 年` : '',
   filters.category !== 'all' ? categoryLabel(filters.category) : '',
@@ -189,13 +191,8 @@ function toast(text, type = 'info') {
   }, 3400);
 }
 
-function sortFootprints(list) {
-  return [...list].sort((a, b) => (b.visitDate || '').localeCompare(a.visitDate || '') || b.id - a.id);
-}
-
 function upsertFootprint(fp) {
-  const rest = footprints.value.filter((f) => f.id !== fp.id);
-  footprints.value = sortFootprints([fp, ...rest]);
+  footprints.value = upsertSorted(footprints.value, fp);
 }
 
 /** 飞行时给左右面板 / 底部抽屉留出空间 */
@@ -343,7 +340,7 @@ async function loadFootprints() {
   try {
     const data = await api.listFootprints();
     if (epoch !== sessionEpoch) return; // 请求期间已登出或切换账号，丢弃过期结果
-    footprints.value = sortFootprints(data.footprints || []);
+    footprints.value = data.footprints || []; // 接口已按日期、id 倒序返回
   } catch (e) {
     if (epoch !== sessionEpoch) return;
     if (e.status === 401) {
@@ -432,7 +429,7 @@ async function submitAuth({ mode, identifier, email, code, username, password, n
     ui.auth = false;
     if (isDemo.value) {
       storage.value = null;
-      footprints.value = sortFootprints(res.footprints);
+      footprints.value = res.footprints.sort(newestFirst);
       toast('正在体验漫迹，刷新或退出后将清空修改');
       return;
     }
@@ -793,7 +790,7 @@ async function saveRouteSelection(ids) {
   try {
     const res = isDemo.value ? { footprintIds: ids } : await api.saveRoute(ids);
     const selected = new Set(res.footprintIds || ids);
-    footprints.value = footprints.value.map((f) => ({ ...f, inRoute: selected.has(f.id) }));
+    footprints.value = applyRouteSelection(footprints.value, selected);
     ui.route = false;
     const n = selected.size;
     toast(n < 2 ? '已保存连线设置，至少选择 2 站才会显示连线' : `已保存旅行连线（${n} 站）`, 'success');

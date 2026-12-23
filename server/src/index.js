@@ -59,7 +59,8 @@ const emailCodeLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, mes
 const TIMING_GUARD_HASH = hashPassword('timing-guard-not-a-real-password');
 const publicUser = (row) => ({ id: row.id, username: row.username, email: row.email || '' });
 
-const findUserByEmail = db.prepare("SELECT * FROM users WHERE email != '' AND email = ?");
+// 条件和排序规则匹配 idx_users_email_unique，跳过桌面版的空邮箱。
+const findUserByEmail = db.prepare("SELECT * FROM users WHERE email != '' AND email COLLATE NOCASE = ?");
 const findUserByUsername = db.prepare('SELECT * FROM users WHERE username = ?');
 const findUserSecurityById = db.prepare('SELECT id, username, email, token_version FROM users WHERE id = ?');
 
@@ -497,9 +498,8 @@ app.post('/api/account/email-code', authRequired, emailCodeLimiter, asyncRoute(a
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱更换');
   const email = normalizeEmail(req.body?.email);
   if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
-  if (email === (req.user.email || '')) throw httpError(400, '新邮箱与当前登录邮箱相同');
-  const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, req.user.id);
-  if (other) throw httpError(409, '该邮箱已被其他账号使用');
+  if (email === normalizeEmail(req.user.email)) throw httpError(400, '新邮箱与当前登录邮箱相同');
+  if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已被其他账号使用');
   await sendCodeToEmail(email, 'bind', req.user.id);
   res.json({ ok: true, cooldown: 60, expiresIn: 600 });
 }));
@@ -513,9 +513,8 @@ app.post('/api/account/email', bindLimiter, authRequired, (req, res, next) => {
     const code = String(req.body?.code ?? '').trim();
     if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
     if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
-    if (email === (req.user.email || '')) throw httpError(400, '新邮箱与当前登录邮箱相同');
-    const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, req.user.id);
-    if (other) throw httpError(409, '该邮箱已被其他账号使用');
+    if (email === normalizeEmail(req.user.email)) throw httpError(400, '新邮箱与当前登录邮箱相同');
+    if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已被其他账号使用');
 
     verifyEmailCode({ email, purpose: 'bind', code, userId: req.user.id });
     // 网页版账号的登录名就是邮箱，换邮箱时同步更新 username，旧邮箱无法再登录
@@ -557,12 +556,18 @@ app.post('/api/account/password', passwordLimiter, authRequired, (req, res, next
 /* footprints                                                          */
 /* ------------------------------------------------------------------ */
 
+const listFootprints = db.prepare('SELECT * FROM footprints WHERE user_id = ? ORDER BY visit_date DESC, id DESC');
+// 先按足迹索引遍历，再按每站的照片索引取图，避免对所有照片做独立排序。
+const listPhotos = db.prepare(`
+  SELECT p.footprint_id, p.id, p.filename, p.thumb_filename, p.original_name
+  FROM footprints f JOIN photos p ON p.footprint_id = f.id
+  WHERE f.user_id = ?
+  ORDER BY f.visit_date DESC, f.id DESC, p.sort_order ASC, p.id ASC
+`);
+
 app.get('/api/footprints', authRequired, (req, res) => {
-  const rows = db.prepare('SELECT * FROM footprints WHERE user_id = ? ORDER BY visit_date DESC, id DESC').all(req.user.id);
-  const photoRows = db.prepare(
-    `SELECT p.* FROM photos p JOIN footprints f ON f.id = p.footprint_id
-     WHERE f.user_id = ? ORDER BY p.sort_order ASC, p.id ASC`,
-  ).all(req.user.id);
+  const rows = listFootprints.all(req.user.id);
+  const photoRows = listPhotos.all(req.user.id);
   const byFootprint = new Map();
   for (const p of photoRows) {
     if (!byFootprint.has(p.footprint_id)) byFootprint.set(p.footprint_id, []);

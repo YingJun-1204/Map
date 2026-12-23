@@ -207,6 +207,8 @@ const keepRoute = await call(`/api/footprints/${fp2.id}`, { method: 'PUT', body:
 check('编辑未传连线字段时保留原选择', keepRoute.status === 200 && keepRoute.data.footprint?.inRoute === false);
 const saveOne = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp2.id] } });
 const listAfterRoute = (await call('/api/footprints')).data.footprints || [];
+check('列表按日期倒序，照片顺序与编辑响应一致', listAfterRoute[0]?.id === fp2.id
+  && JSON.stringify(listAfterRoute[1]?.photos) === JSON.stringify(upd.data.footprint.photos));
 check('批量保存连线：只保留指定足迹', saveOne.status === 200 && saveOne.data.footprintIds?.length === 1 && listAfterRoute.find((f) => f.id === fp2.id)?.inRoute === true && listAfterRoute.find((f) => f.id === fp.id)?.inRoute === false, JSON.stringify(saveOne.data));
 const saveBoth = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id, fp2.id] } });
 check('批量保存连线：去重并恢复两站', saveBoth.status === 200 && saveBoth.data.footprintIds?.length === 2);
