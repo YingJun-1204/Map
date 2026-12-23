@@ -1,0 +1,296 @@
+# 漫迹 · 个人旅行足迹地图
+
+把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
+
+- 开源仓库：<https://github.com/YingJun-1204/Map>
+- 桌面安装包发布：<https://github.com/YingJun-1204/Map/releases>
+- 在线体验：<https://map.yingzhengyu.cn>
+
+![首页总览](docs/screenshots/02-overview.png)
+
+## 功能特性
+
+- **国内地图**：Leaflet + 高德标准底图 / 卫星影像（无需 Key），坐标统一为 GCJ-02；暗色模式下瓦片自动反色适配。
+- **地点搜索**：搜索框防抖搜索，支持键盘上下选择与回车定位；搜索到地点后会在地图上放下临时定位针，点「在这里添加足迹」即可记录。
+  - 配置高德「Web服务」Key（`AMAP_KEY`）后走高德 POI 搜索，国内数据最全，并支持点击地图时的逆地理编码；
+  - 不配置 Key 也能用：自动回退到 Photon（OpenStreetMap，免 Key），服务端做 WGS-84 → GCJ-02 坐标转换、国内结果优先、住宅区/普通道路降权、中文类型标签。
+- **标记足迹**：地图上直接点「＋」选点，或搜索选点；每条足迹包含标题、访问日期、类型（城市打卡 / 自然 / 人文 / 美食 / 住宿 / 其他）、地址、文字故事与多张照片。
+- **照片与图文**：最多 10 张照片，前端 Canvas 自动压缩到长边 1800px / JPEG 0.85 后再上传，同时生成约 25KB 的 420px 缩略图；地图标记、足迹册、照片九宫格只加载缩略图，详情大图与灯箱才加载原图，流量省下九成以上。详情面板支持灯箱查看大图、编辑、删除；无照片的足迹用类型 emoji 圆点展示。
+- **好看的标记与连线**：有照片的足迹显示为圆形照片徽章，密集时自动聚类；开启「连线」后，按访问日期顺序用动态虚线串起用户勾选参与连线的足迹，形成旅行轨迹。
+- **足迹册**：左侧时间线按年份倒序排列，支持按年份和类型筛选并联动地图。
+- **旅行统计**：顶部展示足迹总数、去重后的到访城市数与到访省份数、照片数；下方按年份和按类型（按足迹条数）展示分布。
+- **用户系统（网页版）**：只支持邮箱注册 / 登录 / 登出、修改密码、邮箱验证码找回密码、账号内更换登录邮箱；密码使用 scrypt 加盐哈希，验证码只保存带服务端密钥的 HMAC 且 10 分钟有效、用后即失效；JWT 存在 httpOnly Cookie 中（30 天）；修改或重置密码后通过令牌版本号让其他设备上的旧登录立即失效；网页版不再支持用户名注册或登录，数据按用户隔离。
+- **账号安全（桌面本地版）**：本地版账号与数据只保存在本机，不需要邮箱；登录页「忘记密码？」直接在本机重置该账号密码并自动登录。网页版与本地版的账号体系相互独立。
+- **响应式与主题**：桌面端悬浮面板，移动端底部抽屉；亮 / 暗色主题一键切换并记忆。
+- **演示数据**：本地开发种子提供 `demo@example.com` 账号，含 11 条跨 2023–2026 年的足迹（6 条带示例照片）。
+
+| 足迹详情 | 搜索选点 | 新增足迹 | 旅行统计 |
+| --- | --- | --- | --- |
+| ![](docs/screenshots/04-detail.png) | ![](docs/screenshots/07-search-pin.png) | ![](docs/screenshots/08-form.png) | ![](docs/screenshots/05-stats.png) |
+
+| 深色模式 | 卫星影像 | 移动端 |
+| --- | --- | --- |
+| ![](docs/screenshots/10-dark.png) | ![](docs/screenshots/11-satellite.png) | ![](docs/screenshots/12-mobile-timeline.png) |
+
+## 技术栈
+
+- **前端**：Vue 3.5 + Vite 6 + Leaflet 1.9 + leaflet.markercluster（无 UI 框架，手写样式）
+- **后端**：Node.js 22 + Express 4 + 内置 `node:sqlite`（`DatabaseSync`，无需编译原生模块）+ multer + jsonwebtoken
+- **存储**：SQLite 单文件（`server/data/travel.db`）+ 本地图片目录（`server/uploads/`）
+
+## 快速开始
+
+环境要求：**Node.js ≥ 22.5**（推荐 22.13+，`node:sqlite` 在 22 上仍标记为实验特性，脚本里已屏蔽警告）、npm。
+
+```bash
+# 1. 安装前后端依赖
+npm run setup
+
+# 2. 写入演示数据（账号 demo@example.com / demo1234，11 条足迹、6 张照片；可重复执行）
+npm run seed
+
+# 3. 开发模式：同时启动后端 :3001 与 Vite 开发服务器 :5173（/api 与 /uploads 自动代理）
+npm run dev
+# 打开 http://localhost:5173
+
+# 或者生产模式：构建前端后由后端统一托管
+npm run build
+npm start
+# 打开 http://localhost:3001
+```
+
+登录演示账号 **demo@example.com / demo1234** 即可看到示例足迹；也可以直接点右上角头像注册新账号，从空白地图开始记录。
+
+## 配置
+
+复制 `.env.example` 为 `.env`（放在项目根目录或 `server/` 下均可）：
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `PORT` | 后端端口 | `3001` |
+| `JWT_SECRET` | JWT 签名密钥；留空时自动生成并保存到 `server/data/.jwt-secret` | 自动生成 |
+| `AMAP_KEY` | 高德开放平台 **Web 服务** Key（不是 JS API Key） | 留空（Photon 回退） |
+| `COOKIE_SECURE` | 通过 HTTPS 部署时设为 `true` | `false` |
+| `DATA_DIR` / `UPLOADS_DIR` | 自定义数据库与上传目录 | `server/data` / `server/uploads` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | 发信 SMTP（163 邮箱示例：`smtp.163.com` / `465` / `true`） | 留空（邮箱接口返回 503） |
+| `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 发件邮箱、客户端授权码（不是网页登录密码）、发件地址 | 留空 |
+| `SMTP_FROM_NAME` | 发件人显示名 | `漫迹` |
+
+- **旅行统计口径**：顶部「到访城市 / 到访省份」按去重后的城市、省份统计；下方「按类型」按足迹条数统计（同一城市多次记录会分别计数），原「城市」分类显示为「城市打卡」，避免和到访城市数混淆。
+- **自由连线**：地图左下角「连线」右侧的滑杆按钮打开「选择连线足迹」，可全选 / 清空或逐个勾选；已选足迹按访问日期从早到晚依次连接（编号即顺序），至少选 2 站才会显示连线。足迹详情面板和编辑表单里也能快速加入 / 移出连线；选择保存在账号里，换设备登录也会同步。
+- **按地图尺度标点**：点击地图添加足迹时会按当前缩放级别识别地点颗粒度——缩小到城市尺度时直接记录到「合肥 / 安徽省合肥市」，中尺度记录到区县，放大到街道尺度才落到具体 POI / 门牌；弹窗里可选择「按当前尺度记录」或「放大看精确位置」（原坐标放大到街道级，可继续点击更精确的位置再确认），选定后才打开表单并自动回填地点名称、地址、城市、省份与类型。
+- **关于高德 Key**：到[高德开放平台](https://lbs.amap.com/)创建应用并添加「Web服务」类型的 Key，填入 `AMAP_KEY` 后重启即可。有了 Key，搜索由高德提供，国内景点 / 地址的完整度和排序明显更好；同时点击地图添加足迹时会自动逆地理编码回填地址与类型。未配置时搜索走 Photon，点击地图选点时地址需手动填写。
+
+## 目录结构
+
+```
+Map/
+├─ package.json            # 根脚本：setup / dev / build / start / seed
+├─ .env.example            # 环境变量样例
+├─ scripts/
+│  ├─ dev.mjs              # 一条命令同时起前后端
+│  ├─ cdp.mjs              # 极简无头 Edge CDP 驱动（仅用 Node 内置能力）
+│  ├─ ui-check.mjs         # 界面自动化走查：跑核心流程并截图到 docs/screenshots
+│  ├─ scale-ui-check.mjs   # 按地图尺度标点 UI 检查（城市直接记录 / 放大到街道后记录）
+│  ├─ route-ui-check.mjs   # 自由连线 UI 检查（弹窗勾选 / 保存 / 详情移出 / 表单加入）
+│  ├─ stats-ui-check.mjs   # 统计口径 UI 检查（到访城市去重 / 按类型按足迹条数）
+│  ├─ api-check.mjs        # 接口回归测试：邮箱验证码/注册/找回/更换邮箱/上传/缩略图/限流/缓存头
+│  └─ make-seed-thumbs.mjs # 为演示照片重新生成 420px 缩略图
+├─ docs/
+│  ├─ reference-analysis.md  # 参考开源项目分析与借鉴点
+│  └─ screenshots/           # 界面截图
+├─ server/
+│  ├─ src/
+│  │  ├─ index.js          # 入口：路由、静态资源、SPA 回退、错误处理
+│  │  ├─ config.js         # 读取 .env、目录与 Key 配置
+│  │  ├─ db.js             # SQLite 建表与初始化
+│  │  ├─ auth.js           # scrypt 哈希、JWT Cookie（含令牌版本）、登录态校验
+│  │  ├─ email.js          # 邮箱验证码生成/校验/限频、HMAC 存储、SMTP 发信
+│  │  ├─ upload.js         # multer 图片上传限制（格式白名单、大小、数量；原图 + 缩略图）
+│  │  ├─ search.js         # 高德搜索 / Photon 回退 / 逆地理编码
+│  │  ├─ guard.js          # 按 IP 固定窗口限流 + 内存 TTL 缓存
+│  │  └─ coord.js          # WGS-84 / GCJ-02 / BD-09 坐标转换
+│  ├─ scripts/seed.js      # 演示数据脚本
+│  ├─ scripts/reset-password.mjs # 站长命令行重置密码兜底脚本（注册邮箱）
+│  ├─ scripts/email-check.mjs    # SMTP 配置自检 / 可选发送测试邮件
+│  ├─ seed/photos/         # 演示照片
+│  ├─ data/                # 运行时生成：travel.db、.jwt-secret（已 gitignore）
+│  └─ uploads/             # 运行时生成：用户上传图片（已 gitignore）
+├─ client/
+│  ├─ src/
+│  │  ├─ App.vue           # 页面装配、状态管理、事件编排
+│  │  ├─ api.js            # 接口封装
+│  │  ├─ utils.js          # 日期、坐标、图片压缩等工具
+│  │  ├─ styles.css        # 全部样式（含设计变量、亮暗主题、响应式）
+│  │  └─ components/
+│  │     ├─ MapView.vue       # Leaflet 地图、瓦片切换、聚类标记、轨迹线、定位
+│  │     ├─ SearchBar.vue     # 搜索框与结果下拉
+│  │     ├─ FootprintPanel.vue# 右侧足迹详情面板
+│  │     ├─ FootprintForm.vue # 新增 / 编辑表单（含图片选择、压缩、移除、连线开关）
+│  │     ├─ RouteModal.vue    # 连线设置弹窗（勾选参与连线的足迹与顺序）
+│  │     ├─ TimelineDrawer.vue# 左侧足迹册（年份/类型筛选 + 时间线）
+│  │     ├─ StatsModal.vue    # 旅行统计弹窗
+│  │     ├─ AuthModal.vue     # 登录 / 邮箱验证码注册 / 邮箱找回密码 /（本地版）本机重置密码
+│  │     ├─ AccountSecurityModal.vue # 账号与安全（修改密码 + 更换登录邮箱；本地版展示本地账号说明）
+│  │     └─ LightboxView.vue  # 相册灯箱
+│  └─ dist/                # 构建产物（已 gitignore）
+└─ reference/              # 参考项目源码（仅作分析用，已 gitignore）
+```
+
+## 借鉴了哪些开源项目
+
+详细的下载记录、逐个项目的优缺点分析见 [`docs/reference-analysis.md`](docs/reference-analysis.md)。落到本项目的具体设计：
+
+| 参考项目 | 借鉴到本项目的点 |
+| --- | --- |
+| **行舟记**（单文件纯前端） | 暖色纸张视觉语言（米白纸底、墨色文字、陶土橙强调色、宋体标题）；高德标准瓦片 + CSS `invert` 滤镜实现暗色地图 |
+| **roadbook**（Go + Leaflet） | 高德 Web 服务搜索结果的字段兼容与友好错误提示；WGS-84/GCJ-02/BD-09 坐标转换算法；JWT + httpOnly Cookie 的登录方案；scrypt 密码哈希 |
+| **halo-footprint** | 圆形照片徽章标记点；无图时降级为类型色首字/emoji 圆点；时间线卡片与地图联动、按年份分组 |
+| **TravelMap** | 用户 / 足迹 / 照片三表结构与级联删除；图片压缩参数思路 |
+| **TREK**（NestJS + React + Leaflet/MapLibre） | 多底图风格切换（标准/卫星）；图片上传前前端压缩、多尺寸缩略图思路；多用户数据隔离与 PWA 方向 |
+
+## API 一览
+
+所有接口以 `/api` 为前缀，返回 JSON。除注册 / 登录 / 健康检查 / 配置外，足迹接口均需登录（Cookie `shj_token`）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/config` | 前端启动配置（高德 Key、搜索提供方、`emailEnabled` 是否开启邮箱功能） |
+| POST | `/api/auth/register-code` | 网页版发送注册验证码 `{ email }`（已注册 409；同邮箱 60 秒冷却、每小时最多 5 封） |
+| POST | `/api/auth/register` | 网页版邮箱注册 `{ email, code, password }`，成功后自动登录；桌面本地版为 `{ username, password }` |
+| POST | `/api/auth/login` | 登录 `{ username, password }`；网页版 `username` 填邮箱，本地版填用户名 |
+| POST | `/api/auth/reset-code` | 发送找回密码验证码 `{ email }`；无论邮箱是否已注册都返回统一成功 |
+| POST | `/api/auth/reset-password` | 邮箱找回密码 `{ email, code, newPassword }`，成功后自动登录并让旧登录失效 |
+| POST | `/api/auth/local-reset-password` | 桌面本地版专用：`{ username, newPassword }` 直接重置本机密码；网页版返回 404 |
+| POST | `/api/auth/logout` | 登出，清除 Cookie |
+| GET | `/api/auth/me` | 当前登录用户（`{ id, username, email }`） |
+| GET | `/api/account/security` | 当前账号登录邮箱与是否开启邮箱功能 |
+| POST | `/api/account/password` | 登录状态修改密码 `{ currentPassword, newPassword }`，其他设备旧登录失效 |
+| POST | `/api/account/email-code` | 登录状态向新邮箱发送更换验证码 `{ email }` |
+| POST | `/api/account/email` | 登录状态校验验证码并更换登录邮箱 `{ email, code }` |
+| GET | `/api/account/storage` | 当前用户的存储容量（已用 / 配额 / 剩余 / 照片数） |
+| GET | `/api/footprints` | 当前用户的全部足迹（含照片列表），按访问日期倒序 |
+| POST | `/api/footprints` | 新建足迹（multipart：`title`、`visitDate`、`lat`、`lng`、`category`、`address`、`city`、`province`、`notes`、`photos[]`） |
+| PUT | `/api/footprints/:id` | 编辑足迹（同上，另可传 `removePhotoIds` JSON 数组移除已有照片） |
+| DELETE | `/api/footprints/:id` | 删除足迹及其照片 |
+| GET | `/api/search?q=` | 地点搜索（高德或 Photon 回退；返回 `name/address/province/city/type/lng/lat`） |
+| GET | `/api/reverse?lng=&lat=` | 逆地理编码（仅配置 `AMAP_KEY` 时生效） |
+
+图片限制：仅允许 jpg / png / webp / gif / avif，单张 ≤ 10MB，单次请求最多 10 张；不接受 SVG。
+
+## 性能与安全（上线前已做的加固）
+
+**性能**
+
+- **缩略图体系**：上传时前端并行生成原图（≤1800px）与缩略图（420px、约 20–35KB）；数据库 `photos.thumb_filename` 记录缩略图，接口返回 `url`（原图）与 `thumbUrl`（缩略图）。地图标记、足迹册、九宫格用缩略图，只有详情大图和灯箱用原图。
+- **地图增量渲染**：足迹变化时只增删内容有变化的标记（按 id + 坐标/类型/封面签名对比），轨迹折线点集不变时不重绘；标准/卫星瓦片层各保留一份，来回切换不重新创建；未选中的聚合标记不反复操作 DOM。
+- **传输与缓存**：服务端开启 gzip 压缩；构建产物按内容哈希拆成 `index`（业务，约 19KB gzip）/ `vue`（32KB gzip）/ `leaflet`（52KB gzip）三个包，`assets/` 下文件一年 `immutable` 缓存，`index.html` 每次 `no-cache` 协商；上传图片（文件名随机、内容不变）缓存 30 天 `immutable`。
+- **上游搜索缓存**：相同关键词 10 分钟内直接命中内存缓存，点击地图逆地理编码结果缓存 30 分钟，省流量也省高德配额。
+- **列表渲染**：长足迹册卡片启用 `content-visibility: auto`，视口外卡片跳过布局绘制。
+
+**安全与健壮性**
+
+- 响应头：`Content-Security-Policy`（脚本仅允许同源，图片额外允许高德瓦片域与 blob/data）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Referrer-Policy`、`Permissions-Policy`。
+- 限流：登录 20 次 / 10 分钟 / IP，注册 10 次 / 小时 / IP，找回密码重置 10 次 / 15 分钟 / IP，修改密码 20 次 / 10 分钟 / IP，更换邮箱 15 次 / 15 分钟 / IP，获取验证码 20 次 / 10 分钟 / IP；同一邮箱还有 60 秒发送冷却与每小时最多 5 封限制（持久化在 `email_codes` 表，重启不丢）；搜索与逆地理编码 60 次 / 分钟 / IP；默认信任本机 Nginx 的反向代理头（`trust proxy = loopback`），限流按真实用户 IP 计数。
+- 账号安全：修改 / 重置密码会递增 `users.token_version`，旧 JWT 立即失效；邮箱验证码为 6 位随机数，只存 HMAC-SHA256，10 分钟有效、用后失效、同一验证码最多输错 5 次、新验证码使旧验证码立即失效；找回密码发送接口对未注册邮箱返回一致结果降低账号枚举风险；更换登录邮箱需要验证新邮箱，且邮箱账号换邮箱时同步更新用户名，旧邮箱无法再登录；登录与重置对不存在用户也做等价耗时的哈希校验；敏感接口要求 JSON Content-Type。
+- 桌面本地版不内置 SMTP 授权码：`ALLOW_KEY_SETTINGS=1` 时强制关闭邮箱功能，本地账号忘记密码走本机重置接口（该接口在网页版返回 404）。
+- 站长兜底：如忘记密码且无法收信，可在服务器 `server/` 目录执行 `node --disable-warning=ExperimentalWarning scripts/reset-password.mjs <注册邮箱> <新密码>` 直接重置。
+- 数据一致性：新建/编辑足迹走事务；校验失败、照片超限（一条足迹最多 10 张，编辑时校验「保留旧图 + 新图」总数）、数据库出错时自动清理已落盘的上传文件；删除/移除照片会同时删除原图与缩略图文件。
+- 校验：访问日期必须是真实存在的日期（拒绝 `2026-02-31` 之类）；JSON 格式错误、内容过大、上传超限都返回中文友好提示；并发注册同名由唯一索引兜底返回 409。
+- 前端：登录/登出使用会话代次丢弃过期响应，连续点地图只保留最后一次选点；图片压缩期间不允许提交，防止漏传照片。
+
+## 界面自动化验证
+
+`scripts/ui-check.mjs` 用无头 Edge（通过 CDP，仅依赖 Node 22 内置 WebSocket）跑一遍核心流程并截图：未登录首页 → 登录 → 足迹册 → 详情 → 统计 → 搜索选点 → 新增表单 → 创建并查看 → 删除测试足迹 → 深色模式 → 卫星影像 → 移动端视口。
+
+```bash
+# 先确保服务已在 3001 端口运行（npm start），并已执行过 npm run seed
+node scripts/ui-check.mjs
+```
+
+脚本会在验证过程中临时创建一条「故宫角楼（联调测试）」足迹并在最后删除，不会污染演示数据。全部通过时输出 12 个 ✓ 且报告无控制台错误。
+
+接口回归测试使用临时数据目录启动服务，并通过 `EMAIL_TEST_SINK` 把验证码写入本地文件（不真正发信），不会污染正式数据：
+
+```powershell
+# 示例：临时测试服务（3101 端口），再运行 80 项接口检查
+$env:PORT="3101"; $env:HOST="127.0.0.1"; $env:DATA_DIR="$env:TEMP\manji-api-data"; $env:UPLOADS_DIR="$env:TEMP\manji-api-uploads"; $env:EMAIL_TEST_SINK="$env:TEMP\manji-api-codes.log"; $env:EMAIL_TEST_COOLDOWN_MS="1200"
+node --disable-warning=ExperimentalWarning server/src/index.js   # 另开终端保持运行
+$env:APP_URL="http://127.0.0.1:3101"; $env:UPLOADS_DIR="$env:TEMP\manji-api-uploads"; $env:EMAIL_TEST_SINK="$env:TEMP\manji-api-codes.log"
+node scripts/api-check.mjs
+# 覆盖 80 项：邮箱验证码发送/冷却/Retry-After、注册、邮箱找回、更换邮箱、修改密码与旧会话失效、
+# 连线默认值/单条开关/编辑保留/批量保存/越权校验、缩略图落盘、非法日期清理、编辑超 10 张回滚、
+# 越权 404、删除清理文件、搜索缓存、登录限流 429 等
+```
+
+网页版邮箱流程界面冒烟（自启动隔离临时服务 + Electron 浏览器，自动读取测试验证码并截图到 `desktop/screenshots/web-*.png`）：
+
+```powershell
+cd desktop
+node scripts/web-ui-check.mjs
+```
+
+按地图尺度标点界面检查（自启动隔离临时服务 + 无头 Edge，需要 `server/.env` 配置高德 Key；覆盖城市尺度直接记录、放大看精确位置到街道尺度记录，并截图到 `docs/screenshots/14~16`）：
+
+```powershell
+node scripts/scale-ui-check.mjs
+```
+
+自由连线界面检查（自启动隔离临时服务 + 无头 Edge，覆盖打开连线设置 → 勾选两站保存 → 详情面板移出 → 编辑表单加入，并截图到 `docs/screenshots/17~20`）：
+
+```powershell
+node scripts/route-ui-check.mjs
+```
+
+旅行统计口径检查（自启动隔离临时服务 + 无头 Edge，复现同一城市多条足迹场景，校验到访城市去重与按类型按条数统计，并截图到 `docs/screenshots/21-stats-fixed.png`）：
+
+```powershell
+node scripts/stats-ui-check.mjs
+```
+
+演示照片缩略图已随仓库提供（`server/seed/photos/thumbs/`）；如果替换了演示原图，可重新生成：
+
+```bash
+node scripts/make-seed-thumbs.mjs   # 需要本机有 Microsoft Edge，用无头浏览器 Canvas 压缩
+```
+
+## 线上部署（已上线）
+
+- 访问地址：**https://map.yingzhengyu.cn**（HTTP 自动 301 到 HTTPS）；线上原有测试账号已清空，统一通过邮箱验证码注册
+- 服务器：腾讯云轻量应用服务器（Ubuntu 24.04，`110.42.235.108`），应用目录 `/opt/shanhaiji`
+- Node 运行时：`/opt/shanhaiji/runtime`（Node v22.24.0，独立目录，不影响系统自带 Node 18）
+- 进程托管：systemd 服务 `shanhaiji.service`（`User=ubuntu`，监听 `127.0.0.1:3001`，崩溃自动重启）
+- 反向代理：`/etc/nginx/sites-available/shanhaiji-map`（软链到 `sites-enabled`），仅此一个站点配置属于本项目
+- HTTPS：Let's Encrypt 证书，webroot 验证，`certbot.timer` 自动续期（`/etc/letsencrypt/live/map.yingzhengyu.cn/`）
+- 生产配置：`/opt/shanhaiji/.env`（`JWT_SECRET` 随机生成、`COOKIE_SECURE=true`、已配置高德 Web 服务 `AMAP_KEY` 与 163 邮箱 SMTP，`.env` 权限 600）
+- 邮箱配置（163 邮箱）：`SMTP_HOST=smtp.163.com`、`SMTP_PORT=465`、`SMTP_SECURE=true`、`SMTP_USER` / `SMTP_FROM` 为发件邮箱、`SMTP_PASS` 为客户端授权码、`SMTP_FROM_NAME=漫迹`；在 `server/` 下运行 `node --disable-warning=ExperimentalWarning scripts/email-check.mjs` 可检查 SMTP 连接与登录
+- 数据文件：`/opt/shanhaiji/server/data/travel.db`、`/opt/shanhaiji/server/uploads/`
+
+常用运维：
+
+```bash
+sudo systemctl status shanhaiji            # 查看运行状态
+sudo journalctl -u shanhaiji -f            # 实时日志
+sudo systemctl restart shanhaiji           # 重启服务
+sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
+```
+
+更新版本：本地重新 `npm --prefix client run build` → 打包上传并覆盖 `/opt/shanhaiji/client/dist` 与必要的 `server/src` 文件（保留 `.env`、`server/data`、`server/uploads`）→ 如依赖有变化在 `/opt/shanhaiji/server` 执行 `npm install --omit=dev` → `sudo systemctl restart shanhaiji`。
+
+## 桌面本地版（Electron）
+
+想让数据只存在自己电脑上、不经过服务器时，可用 Windows 本地版：入口在 `desktop/`，详见 [desktop/README.md](desktop/README.md)。
+
+- 双击即用，无需安装 Node / 数据库 / 浏览器；所有账号、足迹与照片保存在本机
+- 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
+- 产物：`desktop/release/Manji-1.0.11-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
+- 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
+
+## 已知限制与后续可以做的
+
+- 高德底图瓦片为公开瓦片地址，适合个人自用；如果公开部署或访问量较大，建议换成高德 JS API 或正式授权的底图服务，并遵守高德服务条款。
+- 账号体系两端独立：网页版只支持邮箱注册 / 登录 / 找回密码与更换邮箱，不接受用户名注册或登录；桌面本地版只使用本机用户名账号，忘记密码走登录页「本机重置」，不会也不需要去网页版找回。未提供第三方登录；多用户之间暂不共享足迹。
+- 邮件验证码依赖 163 邮箱 SMTP；如果发件邮箱授权码失效、发信量超限或服务器出网受限，用户会看到「验证码邮件发送失败」，此时可用站长命令行 `reset-password.mjs` 兜底。
+- 照片为本地磁盘存储，迁移或备份时请同时备份 `server/data/` 与 `server/uploads/`。
+- 可以继续扩展：导出 / 导入 GPX 或 GeoJSON、按城市聚合的「点亮中国」地图、足迹分享链接、PWA 离线缓存。

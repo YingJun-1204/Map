@@ -1,0 +1,306 @@
+// 后端接口回归测试：覆盖邮箱注册/验证码、登录、上传/缩略图、编辑/删除、校验与清理、缓存、限流、静态缓存头
+// 运行前：服务需运行在 APP_URL（默认 http://127.0.0.1:3001），且该服务设置 EMAIL_TEST_SINK=<文件>，本脚本也设置同一个 EMAIL_TEST_SINK
+// 测试会使用随机邮箱的新账号，测试结束删除测试足迹；建议用临时 DATA_DIR / UPLOADS_DIR 启动测试服务
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE = process.env.APP_URL || 'http://127.0.0.1:3001';
+const uploadsDir = process.env.UPLOADS_DIR || path.join(root, 'server', 'uploads');
+const sinkFile = process.env.EMAIL_TEST_SINK || '';
+fs.mkdirSync(uploadsDir, { recursive: true });
+
+if (!sinkFile) {
+  console.error('缺少环境变量 EMAIL_TEST_SINK：请用 EMAIL_TEST_SINK=<临时文件> 同时启动测试服务并运行本脚本');
+  process.exit(1);
+}
+
+const photo = fs.readFileSync(path.join(root, 'server', 'seed', 'photos', 'xihu.jpg'));
+const thumb = fs.readFileSync(path.join(root, 'server', 'seed', 'photos', 'thumbs', 'xihu.jpg'));
+
+let failed = 0;
+function check(name, cond, extra = '') {
+  if (cond) console.log(`✓ ${name}`);
+  else { failed += 1; console.log(`✗ ${name} ${extra}`); }
+}
+const uploadCount = () => fs.readdirSync(uploadsDir).length;
+
+/** 从测试发信落盘文件中读取某个邮箱最近一条指定用途验证码 */
+function readCode(email, purpose) {
+  let text = '';
+  try { text = fs.readFileSync(sinkFile, 'utf8'); } catch { return ''; }
+  const lines = text.split('\n').filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const row = JSON.parse(lines[i]);
+      if (row.email === email && row.purpose === purpose) return row.code || '';
+    } catch { /* ignore malformed line */ }
+  }
+  return '';
+}
+const wrong6 = (good) => (good === '000000' ? '111111' : '000000');
+
+let cookie = '';
+async function call(p, { method = 'GET', json, body, raw = false } = {}) {
+  const headers = {};
+  if (cookie) headers.Cookie = cookie;
+  let payload;
+  if (json !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(json); }
+  if (body) payload = body;
+  const started = Date.now();
+  const res = await fetch(BASE + p, { method, headers, body: payload });
+  const set = res.headers.getSetCookie?.() || [];
+  if (set.length) cookie = set.map((c) => c.split(';')[0]).join('; ');
+  const ms = Date.now() - started;
+  if (raw) return { res, ms };
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data, res, ms };
+}
+
+function fpForm(fields, { photos = [], thumbs = [], removeIds } = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
+  photos.forEach((p, i) => fd.append('photos', new File([p], `photo-${i}.jpg`, { type: 'image/jpeg' })));
+  thumbs.forEach((t, i) => fd.append('thumbs', new File([t], `thumb-${i}.jpg`, { type: 'image/jpeg' })));
+  if (removeIds) fd.append('removePhotoIds', JSON.stringify(removeIds));
+  return fd;
+}
+const baseFields = { title: '接口测试足迹', visitDate: '2026-05-01', lat: 30.2589, lng: 120.1497, category: '自然', address: '测试地址', city: '杭州市', province: '浙江省', notes: '自动化测试数据' };
+
+// 1. 基础与静态缓存头
+const health = await fetch(`${BASE}/api/health`).then((r) => r.json());
+check('健康检查', health.ok === true);
+{
+  const html = await fetch(`${BASE}/`);
+  const csp = html.headers.get('content-security-policy') || '';
+  check('index.html 带 CSP 且 no-cache', csp.includes("default-src 'self'") && (html.headers.get('cache-control') || '').includes('no-cache'));
+  check('安全响应头 nosniff', html.headers.get('x-content-type-options') === 'nosniff');
+  const text = await html.text();
+  const asset = /\/assets\/([^"']+\.js)/.exec(text)?.[1];
+  const js = await fetch(`${BASE}/assets/${asset}`, { headers: { 'Accept-Encoding': 'gzip' } });
+  check('静态 JS 长缓存 immutable', (js.headers.get('cache-control') || '').includes('immutable'));
+  check('静态 JS 走 gzip 压缩', (js.headers.get('content-encoding') === 'gzip'));
+  const ctype = js.headers.get('content-type') || '';
+  check('JS 内容类型正确', ctype.includes('javascript'));
+}
+check('缺失上传文件返回 404 JSON', (await call('/uploads/not-exist.jpg')).status === 404);
+{
+  const cfg = await call('/api/config');
+  check('config 暴露邮箱功能开关', cfg.status === 200 && cfg.data.emailEnabled === true);
+}
+
+// 2. 邮箱验证码注册
+const stamp = Date.now().toString(36).slice(-7);
+const emailA = `chk${stamp}a@example.com`;
+const emailB = `chk${stamp}b@example.com`;
+const emailC = `chk${stamp}c@example.com`;
+const PWD1 = 'secret123';
+
+const regCode1 = await call('/api/auth/register-code', { method: 'POST', json: { email: emailA.toUpperCase() } });
+const codeA = readCode(emailA, 'register');
+check('发送注册验证码（邮箱归一化为小写）', regCode1.status === 200 && regCode1.data.ok === true && /^\d{6}$/.test(codeA), JSON.stringify(regCode1.data));
+check('返回冷却与有效期提示', regCode1.data.cooldown === 60 && regCode1.data.expiresIn === 600);
+
+const regCodeFast = await call('/api/auth/register-code', { method: 'POST', json: { email: emailA } });
+check('同一邮箱 60 秒内重复发码返回 429 且带 Retry-After', regCodeFast.status === 429 && Number(regCodeFast.res.headers.get('retry-after')) > 0, JSON.stringify(regCodeFast.data));
+
+const regNoEmail = await call('/api/auth/register', { method: 'POST', json: { username: `legacy${stamp}`, password: PWD1 } });
+check('网页版注册必须使用邮箱（旧用户名参数被拒绝）', regNoEmail.status === 400, JSON.stringify(regNoEmail.data));
+
+const legacyLogin = await call('/api/auth/login', { method: 'POST', json: { username: `legacy${stamp}`, password: PWD1 } });
+check('网页版登录只接受邮箱（用户名登录被拒绝）', legacyLogin.status === 401 && /邮箱/.test(legacyLogin.data.error || ''), JSON.stringify(legacyLogin.data));
+
+check('非法 JSON 返回友好 400', await (async () => {
+  const r = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
+  const d = await r.json().catch(() => ({}));
+  return r.status === 400 && d.error === '请求数据格式不正确';
+})());
+
+const regBadCode = await call('/api/auth/register', { method: 'POST', json: { email: emailA, code: wrong6(codeA), password: PWD1 } });
+check('注册：错误验证码被拒绝', regBadCode.status === 400, JSON.stringify(regBadCode.data));
+
+const regA = await call('/api/auth/register', { method: 'POST', json: { email: emailA, code: codeA, password: PWD1 } });
+check('注册新用户成功（邮箱即账号）', regA.status === 201 && regA.data.user?.username === emailA && regA.data.user?.email === emailA, JSON.stringify(regA.data));
+check('注册响应不再返回恢复码', !('recoveryCode' in regA.data));
+const userAId = regA.data.user?.id;
+const userACookie1 = cookie;
+
+const regDupCode = await call('/api/auth/register-code', { method: 'POST', json: { email: emailA } });
+check('已注册邮箱再次获取注册验证码返回 409', regDupCode.status === 409, JSON.stringify(regDupCode.data));
+const regDup = await call('/api/auth/register', { method: 'POST', json: { email: emailA, code: codeA, password: PWD1 } });
+check('重复邮箱注册返回 409', regDup.status === 409, JSON.stringify(regDup.data));
+
+// 第二个用户（用于越权测试 + 绑定邮箱冲突）
+const regCodeB = await call('/api/auth/register-code', { method: 'POST', json: { email: emailB } });
+const codeB = readCode(emailB, 'register');
+const regB = await call('/api/auth/register', { method: 'POST', json: { email: emailB, code: codeB, password: PWD1 } });
+check('注册第二个用户', regCodeB.status === 200 && regB.status === 201 && regB.data.user?.email === emailB, JSON.stringify(regB.data));
+const userBCookie = cookie;
+cookie = userACookie1;
+
+check('未登录访问返回 401', await (async () => { const c = cookie; cookie = ''; const r = await call('/api/footprints'); cookie = c; return r.status === 401; })());
+check('网页版不提供本机重置接口', (await call('/api/auth/local-reset-password', { method: 'POST', json: { username: emailA, newPassword: 'x123456' } })).status === 404);
+check('恢复码接口已移除', (await call('/api/account/recovery-code', { method: 'POST', json: {} })).status === 404);
+
+// 3. 创建带原图 + 缩略图的足迹
+const before = uploadCount();
+const created = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields }, { photos: [photo], thumbs: [thumb] }) });
+const fp = created.data.footprint;
+check('创建足迹（1 原图 + 1 缩略图）', created.status === 201 && fp?.photos?.length === 1);
+check('返回独立 thumbUrl', fp?.photos?.[0]?.thumbUrl && fp.photos[0].thumbUrl !== fp.photos[0].url);
+check('缩略图文件已落盘', fs.existsSync(path.join(uploadsDir, path.basename(fp.photos[0].thumbUrl))));
+check('上传文件数 +2', uploadCount() === before + 2);
+check('新建足迹默认加入旅行连线', fp?.inRoute === true);
+
+// 4. 非法日期被拒绝且已上传文件被清理
+const c1 = uploadCount();
+const badDate = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields, visitDate: '2026-02-31' }, { photos: [photo], thumbs: [thumb] }) });
+check('不存在的日期 2026-02-31 返回 400', badDate.status === 400);
+await new Promise((r) => setTimeout(r, 200));
+check('校验失败后上传文件已清理', uploadCount() === c1);
+
+// 5. 编辑：超过 10 张应被拒绝并清理新上传文件
+const c2 = uploadCount();
+const tenPhotos = Array.from({ length: 10 }, () => photo);
+const tenThumbs = Array.from({ length: 10 }, () => thumb);
+const over = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '改名' }, { photos: tenPhotos, thumbs: tenThumbs }) });
+check('编辑后总数超 10 张返回 400', over.status === 400, JSON.stringify(over.data));
+await new Promise((r) => setTimeout(r, 200));
+check('超限后新上传文件已清理', uploadCount() === c2);
+check('超限失败未改动原足迹', (await call('/api/footprints')).data.footprints?.[0]?.title === '接口测试足迹');
+
+// 6. 编辑：移除旧照片、新增 2 张（带缩略图）
+const oldFiles = [fp.photos[0].url, fp.photos[0].thumbUrl].map((u) => path.join(uploadsDir, path.basename(u)));
+const upd = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '改名后的足迹', category: '人文' }, { photos: [photo, photo], thumbs: [thumb, thumb], removeIds: [fp.photos[0].id] }) });
+check('编辑：删旧图加新图', upd.status === 200 && upd.data.footprint?.photos?.length === 2 && upd.data.footprint.title === '改名后的足迹');
+await new Promise((r) => setTimeout(r, 200));
+check('旧照片与旧缩略图文件已删除', oldFiles.every((f) => !fs.existsSync(f)));
+check('新照片都有缩略图', upd.data.footprint.photos.every((p) => p.thumbUrl !== p.url));
+
+// 6.5 连线选择：单条移出/加入、编辑保留选择、批量保存、参数校验
+const fp2Res = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields, title: '连线测试第二站', visitDate: '2026-05-03' }) });
+const fp2 = fp2Res.data.footprint;
+check('创建第二站默认加入连线', fp2Res.status === 201 && fp2?.inRoute === true);
+const routeOff = await call(`/api/footprints/${fp2.id}/route`, { method: 'PATCH', json: { inRoute: false } });
+check('单条足迹移出连线', routeOff.status === 200 && routeOff.data.footprint?.inRoute === false, JSON.stringify(routeOff.data));
+const badRoute = await call(`/api/footprints/${fp2.id}/route`, { method: 'PATCH', json: { inRoute: 'maybe' } });
+check('连线开关非法参数返回 400', badRoute.status === 400);
+const keepRoute = await call(`/api/footprints/${fp2.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '连线测试第二站', visitDate: '2026-05-03' }) });
+check('编辑未传连线字段时保留原选择', keepRoute.status === 200 && keepRoute.data.footprint?.inRoute === false);
+const saveOne = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp2.id] } });
+const listAfterRoute = (await call('/api/footprints')).data.footprints || [];
+check('批量保存连线：只保留指定足迹', saveOne.status === 200 && saveOne.data.footprintIds?.length === 1 && listAfterRoute.find((f) => f.id === fp2.id)?.inRoute === true && listAfterRoute.find((f) => f.id === fp.id)?.inRoute === false, JSON.stringify(saveOne.data));
+const saveBoth = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id, fp2.id] } });
+check('批量保存连线：去重并恢复两站', saveBoth.status === 200 && saveBoth.data.footprintIds?.length === 2);
+const badRouteIds = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, 99999999] } });
+check('批量保存包含不存在的足迹返回 400', badRouteIds.status === 400);
+
+// 7. 越权：另一个用户不能改/删/改连线
+cookie = userBCookie;
+check('他人无法删除该足迹', (await call(`/api/footprints/${fp.id}`, { method: 'DELETE' })).status === 404);
+check('他人无法修改该足迹连线状态', (await call(`/api/footprints/${fp.id}/route`, { method: 'PATCH', json: { inRoute: false } })).status === 404);
+check('他人无法把该足迹加入自己的连线', (await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id] } })).status === 400);
+cookie = userACookie1;
+check('删除连线测试第二站', (await call(`/api/footprints/${fp2.id}`, { method: 'DELETE' })).status === 200);
+
+// 8. 删除：记录与文件一起清掉
+const filesBeforeDelete = uploadCount();
+const del = await call(`/api/footprints/${fp.id}`, { method: 'DELETE' });
+await new Promise((r) => setTimeout(r, 200));
+check('删除足迹', del.status === 200);
+check('删除后照片与缩略图文件全部清理', uploadCount() === filesBeforeDelete - 4);
+
+// 8.5 账号安全：登录邮箱 / 修改密码 / 邮箱找回密码 / 旧会话失效
+const security0 = await call('/api/account/security');
+check('账号安全：显示当前登录邮箱', security0.status === 200 && security0.data.email === emailA && security0.data.hasEmail === true && security0.data.emailEnabled === true, JSON.stringify(security0.data));
+
+const thisDeviceCookie = cookie; // 用户 A 的当前会话
+const loginOther = await call('/api/auth/login', { method: 'POST', json: { username: emailA, password: PWD1 } });
+const otherDeviceCookie = cookie; // 模拟另一台设备上的旧会话
+check('另一设备用邮箱登录成功', loginOther.status === 200 && loginOther.data.user?.email === emailA);
+cookie = thisDeviceCookie;
+
+const chgBad = await call('/api/account/password', { method: 'POST', json: { currentPassword: 'wrongpass', newPassword: 'newpass456' } });
+check('修改密码：当前密码错误被拒绝', chgBad.status === 400 && /当前密码/.test(chgBad.data.error || ''), JSON.stringify(chgBad.data));
+const chgSame = await call('/api/account/password', { method: 'POST', json: { currentPassword: PWD1, newPassword: PWD1 } });
+check('修改密码：新密码不能与当前密码相同', chgSame.status === 400, JSON.stringify(chgSame.data));
+const chgWeak = await call('/api/account/password', { method: 'POST', json: { currentPassword: PWD1, newPassword: '123' } });
+check('修改密码：新密码过短被拒绝', chgWeak.status === 400, JSON.stringify(chgWeak.data));
+const chgOk = await call('/api/account/password', { method: 'POST', json: { currentPassword: PWD1, newPassword: 'newpass456' } });
+check('修改密码成功', chgOk.status === 200 && chgOk.data.user?.username === emailA && chgOk.data.user?.email === emailA, JSON.stringify(chgOk.data));
+const thisDeviceCookieNew = cookie; // 改密后当前设备拿到新 Cookie
+cookie = otherDeviceCookie;
+check('修改密码后其他设备旧登录失效', (await call('/api/auth/me')).data.user === null && (await call('/api/footprints')).status === 401);
+cookie = thisDeviceCookieNew;
+check('修改密码后当前设备保持登录', (await call('/api/footprints')).status === 200);
+check('修改密码后原密码不能登录', (await call('/api/auth/login', { method: 'POST', json: { username: emailA, password: PWD1 } })).status === 401);
+
+// 邮箱找回密码（测试服务设置了较短的 EMAIL_TEST_COOLDOWN_MS，稍等后即可再次给同一邮箱发码）
+await new Promise((r) => setTimeout(r, 1500));
+const resetCodeReq = await call('/api/auth/reset-code', { method: 'POST', json: { email: emailA } });
+const resetCode1 = readCode(emailA, 'reset');
+check('发送找回密码验证码', resetCodeReq.status === 200 && /^\d{6}$/.test(resetCode1), JSON.stringify(resetCodeReq.data));
+const resetCodeUnknown = await call('/api/auth/reset-code', { method: 'POST', json: { email: `nobody${stamp}@example.com` } });
+check('未注册邮箱请求验证码也返回统一成功（不暴露账号是否存在）', resetCodeUnknown.status === 200 && readCode(`nobody${stamp}@example.com`, 'reset') === '');
+
+const badReset = await call('/api/auth/reset-password', { method: 'POST', json: { email: emailA, code: wrong6(resetCode1), newPassword: 'reset789' } });
+check('找回密码：错误验证码被拒绝', badReset.status === 400, JSON.stringify(badReset.data));
+const shortReset = await call('/api/auth/reset-password', { method: 'POST', json: { email: emailA, code: resetCode1, newPassword: '123' } });
+check('找回密码：新密码过短被拒绝（不消耗验证码）', shortReset.status === 400, JSON.stringify(shortReset.data));
+const reset1 = await call('/api/auth/reset-password', { method: 'POST', json: { email: emailA, code: resetCode1, newPassword: 'reset789' } });
+check('邮箱验证码重置密码成功（自动登录）', reset1.status === 200 && reset1.data.user?.username === emailA && reset1.data.user?.email === emailA, JSON.stringify(reset1.data));
+const resetCookie = cookie;
+cookie = thisDeviceCookieNew;
+check('重置密码后旧会话失效', (await call('/api/footprints')).status === 401);
+cookie = resetCookie;
+check('重置密码后自动登录', (await call('/api/footprints')).status === 200);
+check('重置密码后上一版密码不能登录', (await call('/api/auth/login', { method: 'POST', json: { username: emailA, password: 'newpass456' } })).status === 401);
+const reuse = await call('/api/auth/reset-password', { method: 'POST', json: { email: emailA, code: resetCode1, newPassword: 'another789' } });
+check('旧验证码使用后立即失效', reuse.status === 400, JSON.stringify(reuse.data));
+const resetLogin = await call('/api/auth/login', { method: 'POST', json: { username: emailA, password: 'reset789' } });
+check('新密码可正常登录', resetLogin.status === 200 && resetLogin.data.user?.email === emailA);
+const afterResetCookie = cookie;
+
+// 8.6 更换登录邮箱（以已登录 A 身份，更换为新邮箱）
+cookie = afterResetCookie;
+const bindCodeReq = await call('/api/account/email-code', { method: 'POST', json: { email: emailC } });
+const bindCode1 = readCode(emailC, 'bind');
+check('发送更换邮箱验证码', bindCodeReq.status === 200 && /^\d{6}$/.test(bindCode1), JSON.stringify(bindCodeReq.data));
+const bindSame = await call('/api/account/email-code', { method: 'POST', json: { email: emailA } });
+check('更换为当前相同邮箱被拒绝', bindSame.status === 400, JSON.stringify(bindSame.data));
+const bindWrong = await call('/api/account/email', { method: 'POST', json: { email: emailC, code: wrong6(bindCode1) } });
+check('更换邮箱：错误验证码被拒绝', bindWrong.status === 400, JSON.stringify(bindWrong.data));
+const bindOk = await call('/api/account/email', { method: 'POST', json: { email: emailC, code: bindCode1 } });
+check('更换邮箱成功并同步更新用户名', bindOk.status === 200 && bindOk.data.user?.email === emailC && bindOk.data.user?.username === emailC, JSON.stringify(bindOk.data));
+const afterBindCookie = cookie;
+check('旧邮箱不再能登录', (await call('/api/auth/login', { method: 'POST', json: { username: emailA, password: 'reset789' } })).status === 401);
+const loginNewEmail = await call('/api/auth/login', { method: 'POST', json: { username: emailC, password: 'reset789' } });
+check('新邮箱可以登录', loginNewEmail.status === 200 && loginNewEmail.data.user?.email === emailC && loginNewEmail.data.user?.username === emailC);
+cookie = afterBindCookie;
+const secAfter = await call('/api/account/security');
+check('账号与安全状态更新为新邮箱', secAfter.status === 200 && secAfter.data.email === emailC && secAfter.data.hasEmail === true);
+
+// B 尝试更换为 A 已使用的邮箱应被拒绝
+cookie = userBCookie;
+const bindOther = await call('/api/account/email-code', { method: 'POST', json: { email: emailC } });
+check('更换为他人已使用的邮箱返回 409', bindOther.status === 409, JSON.stringify(bindOther.data));
+
+// 登录邮箱不应泄露旧会话状态：确保 id 稳定
+check('账号 id 保持一致', loginNewEmail.data.user?.id === userAId);
+
+// 9. 搜索：限流响应头 + 结果缓存
+const s1 = await call('/api/search?q=' + encodeURIComponent('西湖'));
+const s2 = await call('/api/search?q=' + encodeURIComponent('西湖'));
+check('搜索返回结果并带限流头', s1.status === 200 && s1.data.results?.length > 0 && s1.res.headers.get('x-ratelimit-limit') === '60');
+check('第二次搜索命中缓存（明显更快）', s2.ms <= Math.max(s1.ms, 30), `first=${s1.ms}ms second=${s2.ms}ms`);
+
+// 10. 登录限流（放在最后，避免影响其它登录请求）
+let lastStatus = 0;
+for (let i = 0; i < 22; i += 1) {
+  lastStatus = (await call('/api/auth/login', { method: 'POST', json: { username: 'no_such_user_x', password: 'wrongpass' } })).status;
+}
+check('连续错误登录触发 429 限流', lastStatus === 429, `last=${lastStatus}`);
+
+console.log(failed ? `\n${failed} 项未通过` : '\n全部接口检查通过');
+process.exitCode = failed ? 1 : 0;

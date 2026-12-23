@@ -1,0 +1,1180 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import MapView from './components/MapView.vue';
+import SearchBar from './components/SearchBar.vue';
+import FootprintPanel from './components/FootprintPanel.vue';
+import FootprintForm from './components/FootprintForm.vue';
+import TimelineDrawer from './components/TimelineDrawer.vue';
+import StatsModal from './components/StatsModal.vue';
+import AuthModal from './components/AuthModal.vue';
+import AccountSecurityModal from './components/AccountSecurityModal.vue';
+import LightboxView from './components/LightboxView.vue';
+import KeyNoticeModal from './components/KeyNoticeModal.vue';
+import SettingsModal from './components/SettingsModal.vue';
+import RouteModal from './components/RouteModal.vue';
+import { api } from './api.js';
+import { guessCategory, formatBytes, categoryLabel } from './utils.js';
+
+/* ------------------------------ state ------------------------------ */
+
+const mapRef = ref(null);
+const user = ref(null);
+const booting = ref(true);
+const config = ref({
+  searchProvider: 'photon',
+  hasAmap: false,
+  keySettingsEnabled: false,
+  usingDefaultKey: false,
+  hasCustomKey: false,
+  maskedKey: '',
+  emailEnabled: false,
+});
+const footprints = ref([]);
+const storage = ref(null); // { usedBytes, quotaBytes, unlimited, remainingBytes, percent, photoCount }
+const updateState = ref(null); // 桌面版自动更新状态
+const updateBusy = ref(false);
+const updateCheckedManually = ref(false);
+const closePrompt = ref(false); // 桌面版：点击窗口关闭按钮后的二次确认
+const rememberClose = ref(false);
+let closeAnswering = false;
+const selectedId = ref(null);
+const theme = ref(localStorage.getItem('shj-theme') === 'dark' ? 'dark' : 'light');
+const mapStyle = ref(localStorage.getItem('shj-map-style') === 'satellite' ? 'satellite' : 'vector');
+const showRoute = ref(localStorage.getItem('shj-route') !== '0');
+const addMode = ref(false);
+const tempPin = ref(null);
+const flyTarget = ref(null);
+const filters = reactive({ year: 'all', category: 'all' });
+const menuOpen = ref(false);
+
+const ui = reactive({
+  timeline: false,
+  stats: false,
+  auth: false,
+  authMode: 'login',
+  form: null, // { mode: 'add' | 'edit', prefill?, footprint? }
+  lightbox: null, // { photos, index, title }
+  keyNotice: false, // 本地版：使用默认高德 Key 的提醒弹窗
+  settings: false, // 本地版：设置弹窗（版本更新 + 高德 Key）
+  settingsFocus: 'top', // 'key' 时打开设置后滚动到高德 Key 区域
+  security: false, // 账号与安全（修改密码 + 登录邮箱）
+  route: false, // 连线设置（勾选参与连线的足迹）
+});
+const formSeq = ref(0);
+const formBusy = ref(false);
+const formError = ref('');
+const routeBusy = ref(false);
+const routeItemBusy = ref(null);
+const authBusy = ref(false);
+const authError = ref('');
+const toasts = ref([]);
+let toastSeq = 0;
+// 会话代次：登录/登出时递增，用于丢弃过期的异步响应（例如登录途中退出、切换账号）
+let sessionEpoch = 0;
+// 地图选点序号：连续点地图时只保留最后一次触发的表单
+let mapClickSeq = 0;
+
+/* ---------------------------- computed ---------------------------- */
+
+const selected = computed(() => footprints.value.find((f) => f.id === selectedId.value) || null);
+
+const years = computed(() => {
+  const set = new Set();
+  for (const f of footprints.value) if (f.visitDate) set.add(f.visitDate.slice(0, 4));
+  return [...set].sort((a, b) => b.localeCompare(a));
+});
+
+const filteredFootprints = computed(() => footprints.value.filter((f) => {
+  if (filters.year !== 'all' && !(f.visitDate || '').startsWith(filters.year)) return false;
+  if (filters.category !== 'all' && f.category !== filters.category) return false;
+  return true;
+}));
+
+const hasFilter = computed(() => filters.year !== 'all' || filters.category !== 'all');
+const routeSelectedCount = computed(() => footprints.value.filter((f) => f.inRoute !== false).length);
+const filterText = computed(() => [
+  filters.year !== 'all' ? `${filters.year} 年` : '',
+  filters.category !== 'all' ? categoryLabel(filters.category) : '',
+].filter(Boolean).join(' · '));
+
+watch(filteredFootprints, (list) => {
+  if (selectedId.value != null && !list.some((f) => f.id === selectedId.value)) selectedId.value = null;
+});
+
+const updateCheckDisabled = computed(() => updateBusy.value
+  || ['checking', 'downloading', 'downloaded'].includes(updateState.value?.status));
+
+const updateButtonText = computed(() => {
+  const s = updateState.value?.status;
+  if (updateBusy.value || s === 'checking') return '检查中…';
+  if (s === 'downloading') return `下载中 ${updateState.value?.percent || 0}%`;
+  if (s === 'downloaded') return '待重启更新';
+  return '检查更新';
+});
+
+/* ---------------------- 桌面版：关闭窗口二次确认 ---------------------- */
+
+function initClosePrompt() {
+  const desktop = window.manjiDesktop;
+  if (!desktop?.onCloseRequest) return;
+  desktop.onCloseRequest(() => {
+    rememberClose.value = false;
+    closeAnswering = false;
+    menuOpen.value = false;
+    closePrompt.value = true;
+  });
+}
+
+async function answerClose(action) {
+  if (closeAnswering) return;
+  closeAnswering = true;
+  const remember = rememberClose.value;
+  closePrompt.value = false;
+  try {
+    await window.manjiDesktop?.answerClose({ action, remember });
+  } catch { /* 主进程不可用时静默 */ }
+  closeAnswering = false;
+}
+
+/* --------------------------- 桌面版自动更新 --------------------------- */
+
+function initUpdates() {
+  const updates = window.manjiDesktop?.updates;
+  if (!updates) return;
+  updates.onStateChange((s) => { updateState.value = { ...updateState.value, ...s }; });
+  updates.getState()
+    .then((s) => { if (s) updateState.value = { ...updateState.value, ...s }; })
+    .catch(() => { /* 更新状态获取失败不影响主流程 */ });
+}
+
+async function checkUpdate() {
+  const updates = window.manjiDesktop?.updates;
+  if (!updates || updateBusy.value) return;
+  updateBusy.value = true;
+  updateCheckedManually.value = true;
+  try {
+    const s = await updates.check();
+    if (s) updateState.value = s;
+    if (s?.status === 'not-available') toast('当前已是最新版本', 'success');
+    else if (s?.status === 'error') toast('检查更新失败，请稍后再试', 'error');
+    else if (s?.status === 'downloading' || s?.status === 'downloaded') toast('发现新版本，正在准备更新…', 'success');
+  } catch {
+    toast('检查更新失败，请稍后再试', 'error');
+  } finally {
+    updateBusy.value = false;
+  }
+}
+
+async function installUpdate() {
+  const updates = window.manjiDesktop?.updates;
+  if (!updates || updateState.value?.status !== 'downloaded') return;
+  try {
+    const started = await updates.install();
+    if (started) toast('正在重启并安装更新…', 'success');
+  } catch {
+    toast('启动更新失败，请稍后再试', 'error');
+  }
+}
+
+/* ----------------------------- helpers ----------------------------- */
+
+function toast(text, type = 'info') {
+  const id = ++toastSeq;
+  toasts.value.push({ id, text, type });
+  setTimeout(() => {
+    toasts.value = toasts.value.filter((t) => t.id !== id);
+  }, 3400);
+}
+
+function sortFootprints(list) {
+  return [...list].sort((a, b) => (b.visitDate || '').localeCompare(a.visitDate || '') || b.id - a.id);
+}
+
+function upsertFootprint(fp) {
+  const rest = footprints.value.filter((f) => f.id !== fp.id);
+  footprints.value = sortFootprints([fp, ...rest]);
+}
+
+/** 飞行时给左右面板 / 底部抽屉留出空间 */
+function flyPads() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (w < 720) return { padLeft: 0, padRight: 0, padBottom: Math.round(h * 0.42) };
+  return { padLeft: ui.timeline && w >= 1280 ? 384 : 0, padRight: 424, padBottom: 0 };
+}
+
+/* ---------------------- 按地图尺度标点（城市 / 区县 / 街道） ---------------------- */
+
+/** 高德栅格底图大致文字层级：<9 城市、9~12 区县/乡镇、>=12 街道/具体地点 */
+function mapScaleForZoom(zoom) {
+  const z = Number(zoom) || 0;
+  if (z < 9) return 'city';
+  if (z < 12) return 'district';
+  return 'street';
+}
+
+function uniqueParts(...parts) {
+  const out = [];
+  for (const p of parts) {
+    const t = String(p || '').trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+function shortPlaceName(name) {
+  const t = String(name || '').trim();
+  return t.replace(/(?:市|特别行政区)$/, '') || t;
+}
+
+const REFINE_ZOOM = { city: 14, district: 15 };
+
+/**
+ * 根据点击时的地图缩放与逆地理结果，生成「当前尺度」的落点草稿：
+ * - 城市尺度：合肥 / 安徽省合肥市
+ * - 区县尺度：包河区 / 安徽省合肥市包河区
+ * - 街道尺度：具体 POI 或街道地址
+ * 同时保留原始逆地理结果，用户点「放大看精确位置」时可立即切换为街道尺度，无需再请求一次接口。
+ */
+function mapDraftFromReverse({ lat, lng, zoom, result }) {
+  const z = Number(zoom) || 0;
+  const scale = mapScaleForZoom(z);
+  const province = result?.province || '';
+  const city = result?.city || province || '';
+  const district = result?.district || '';
+  const base = { lng, lat, source: 'map', zoom: z, province, city, raw: result || null };
+
+  if (!result) {
+    if (scale === 'street') {
+      return {
+        ...base, name: '', address: '', category: '城市', scope: 'street',
+        scopeHint: '未能识别附近地点，可直接保留坐标添加',
+        confirmLabel: '在这里添加足迹', canRefine: false,
+      };
+    }
+    return {
+      ...base, name: '', address: '', category: '城市', scope: scale,
+      scopeHint: '未能识别所在城市，可直接保留坐标添加，或放大后重新选点',
+      confirmLabel: '在这里添加足迹', canRefine: true,
+    };
+  }
+
+  if (scale === 'street') {
+    const poi = result.name || result.neighborhood || result.building || '';
+    const name = poi || result.township || district || city || '';
+    const address = result.address || uniqueParts(province, city, district, result.township, result.neighborhood).join('');
+    return {
+      ...base,
+      name,
+      address,
+      category: guessCategory(`${result.type || ''} ${result.name || ''}`),
+      scope: 'street',
+      scopeHint: '已定位到具体地点 · 点击地图可更换位置',
+      confirmLabel: '在这里添加足迹',
+      canRefine: false,
+    };
+  }
+
+  if (scale === 'district' && district) {
+    return {
+      ...base,
+      name: district,
+      address: uniqueParts(province, city, district).join(''),
+      category: '城市',
+      scope: 'district',
+      scopeHint: '当前地图尺度：区县 · 可直接记录，或放大选具体地点',
+      confirmLabel: '按区县记录',
+      canRefine: true,
+    };
+  }
+
+  // 城市尺度；区县字段为空时也回退到城市
+  const cityName = city || province || '';
+  return {
+    ...base,
+    name: shortPlaceName(cityName),
+    address: uniqueParts(province, cityName).join(''),
+    category: '城市',
+    scope: 'city',
+    scopeHint: '当前地图尺度：城市 · 可直接记录，或放大选具体地点',
+    confirmLabel: '按城市记录',
+    canRefine: true,
+  };
+}
+
+function onTempRefine() {
+  const tp = tempPin.value;
+  if (!tp || tp.source !== 'map' || !tp.canRefine) return;
+  const zoom = REFINE_ZOOM[tp.scope] || 14;
+  const { lat, lng, raw } = tp;
+  // 同一次逆地理结果里已包含街道 / POI 信息，直接切到具体地点尺度并保持缩放
+  tempPin.value = mapDraftFromReverse({ lat, lng, zoom, result: raw });
+  flyTarget.value = { lng, lat, zoom, padLeft: 0, padRight: 0, padBottom: 0, ts: Date.now() };
+  toast('已放大到街道级，可点击更精确的位置或直接确认');
+}
+
+function exitAddMode() {
+  addMode.value = false;
+  mapClickSeq += 1;
+  if (tempPin.value?.source === 'map') tempPin.value = null;
+}
+
+const addHint = computed(() => {
+  if (!addMode.value) return '';
+  const tp = tempPin.value;
+  if (tp?.source === 'map') {
+    if (tp.loading) return '正在识别位置… · 按 Esc 取消';
+    if (tp.canRefine) return '按当前地图尺度记录，或点「放大看精确位置」再选具体地点 · Esc 取消';
+    return '点击地图可更换位置，确认后点「在这里添加足迹」· Esc 取消';
+  }
+  return '点击地图上的任意位置，标记你去过的地方 · Esc 取消';
+});
+
+async function loadFootprints() {
+  if (!user.value) {
+    footprints.value = [];
+    storage.value = null;
+    return;
+  }
+  const epoch = sessionEpoch;
+  try {
+    const data = await api.listFootprints();
+    if (epoch !== sessionEpoch) return; // 请求期间已登出或切换账号，丢弃过期结果
+    footprints.value = sortFootprints(data.footprints || []);
+  } catch (e) {
+    if (epoch !== sessionEpoch) return;
+    if (e.status === 401) {
+      sessionEpoch += 1;
+      user.value = null;
+      footprints.value = [];
+      storage.value = null;
+      selectedId.value = null;
+    } else {
+      toast(e.message || '加载足迹失败', 'error');
+    }
+  }
+}
+
+async function loadStorage() {
+  if (!user.value) {
+    storage.value = null;
+    return;
+  }
+  const epoch = sessionEpoch;
+  try {
+    const data = await api.storage();
+    if (epoch !== sessionEpoch) return;
+    storage.value = data;
+  } catch (e) {
+    if (epoch !== sessionEpoch) return;
+    if (e.status === 401) {
+      sessionEpoch += 1;
+      user.value = null;
+      footprints.value = [];
+      storage.value = null;
+      selectedId.value = null;
+    }
+    // 容量查询失败不打扰用户，也不阻塞足迹列表
+  }
+}
+
+/* ------------------------------ auth ------------------------------ */
+
+function requireAuth() {
+  if (user.value) return true;
+  ui.authMode = 'login';
+  authError.value = '';
+  ui.auth = true;
+  toast('请先登录，再记录你的足迹');
+  return false;
+}
+
+function openAuth(mode = 'login') {
+  ui.authMode = mode;
+  authError.value = '';
+  ui.auth = true;
+  menuOpen.value = false;
+}
+
+function closeAuth() {
+  if (authBusy.value) return;
+  ui.auth = false;
+  authError.value = '';
+}
+
+function switchAuth(mode) {
+  ui.authMode = mode;
+  authError.value = '';
+}
+
+async function submitAuth({ mode, identifier, email, code, username, password, newPassword }) {
+  authBusy.value = true;
+  authError.value = '';
+  try {
+    let res;
+    if (mode === 'register') {
+      res = config.value.emailEnabled
+        ? await api.register({ email, code, password })
+        : await api.register({ username, password });
+    } else if (mode === 'reset') {
+      res = await api.resetPassword(email, code, newPassword);
+    } else if (mode === 'local-reset') {
+      res = await api.localResetPassword(username, newPassword);
+    } else {
+      res = await api.login(identifier, password);
+    }
+    sessionEpoch += 1;
+    user.value = res.user;
+    ui.auth = false;
+    if (mode === 'register') toast(`注册成功，欢迎 ${res.user.username}`, 'success');
+    else if (mode === 'reset' || mode === 'local-reset') toast('密码已重置，已为你自动登录', 'success');
+    else toast(`欢迎回来，${res.user.username}`, 'success');
+    await Promise.all([loadFootprints(), loadStorage()]);
+  } catch (e) {
+    authError.value = e.message || '操作失败，请稍后再试';
+  } finally {
+    authBusy.value = false;
+  }
+}
+
+/* ---------------------- 账号与安全（改密 / 邮箱） ---------------------- */
+
+const securityBusy = ref(false);
+
+function openSecurity() {
+  menuOpen.value = false;
+  securityBusy.value = false;
+  ui.security = true;
+}
+
+function closeSecurity() {
+  if (securityBusy.value) return;
+  ui.security = false;
+}
+
+function onSecurityNotify(payload) {
+  toast(payload.text, payload.type || 'info');
+}
+
+function onUserUpdated(nextUser) {
+  if (nextUser) user.value = { ...(user.value || {}), ...nextUser };
+}
+
+async function logout() {
+  menuOpen.value = false;
+  try { await api.logout(); } catch { /* ignore */ }
+  sessionEpoch += 1;
+  mapClickSeq += 1;
+  user.value = null;
+  footprints.value = [];
+  storage.value = null;
+  selectedId.value = null;
+  ui.timeline = false;
+  ui.stats = false;
+  ui.form = null;
+  ui.route = false;
+  routeBusy.value = false;
+  routeItemBusy.value = null;
+  tempPin.value = null;
+  addMode.value = false;
+  toast('已退出登录');
+}
+
+/* --------------------------- map & selection --------------------------- */
+
+function selectFromMap(id) {
+  if (addMode.value) return;
+  const fp = footprints.value.find((f) => f.id === id);
+  if (!fp) return;
+  selectedId.value = id;
+  tempPin.value = null;
+  flyTarget.value = { lng: fp.lng, lat: fp.lat, zoom: null, ...flyPads(), ts: Date.now() };
+}
+
+function selectFromTimeline(id) {
+  const fp = footprints.value.find((f) => f.id === id);
+  if (!fp) return;
+  selectedId.value = id;
+  addMode.value = false;
+  tempPin.value = null;
+  if (window.innerWidth < 1280) ui.timeline = false;
+  flyTarget.value = { lng: fp.lng, lat: fp.lat, zoom: null, ...flyPads(), ts: Date.now() };
+}
+
+function onSearchSelect(r) {
+  if (!r) return;
+  mapClickSeq += 1; // 作废尚未返回的地图标点请求，避免覆盖搜索结果
+  selectedId.value = null;
+  addMode.value = false;
+  ui.form = null;
+  tempPin.value = {
+    lng: r.lng,
+    lat: r.lat,
+    name: r.name || '',
+    address: r.address || '',
+    city: r.city || '',
+    province: r.province || '',
+    category: guessCategory(`${r.type || ''} ${r.name || ''}`),
+  };
+  // 选点后保持当前地图缩放级别，不立刻放大；由弹窗里的「查看详情」再放大
+  flyTarget.value = { lng: r.lng, lat: r.lat, keepZoom: true, padLeft: 0, padRight: 0, padBottom: 0, ts: Date.now() };
+}
+
+function onTempDetail() {
+  const tp = tempPin.value;
+  if (!tp) return;
+  if (tp.footprintId != null) {
+    // 新建足迹的预览：先打开详情面板，再放大到街道级
+    selectedId.value = tp.footprintId;
+    tempPin.value = null;
+    flyTarget.value = { lng: tp.lng, lat: tp.lat, zoom: 16, ...flyPads(), ts: Date.now() };
+    return;
+  }
+  flyTarget.value = { lng: tp.lng, lat: tp.lat, zoom: 16, padLeft: 0, padRight: 0, padBottom: 0, ts: Date.now() };
+}
+
+function onTempClose() {
+  tempPin.value = null;
+}
+
+function openForm(form) {
+  mapClickSeq += 1; // 作废还在等逆地理编码结果的旧选点
+  formSeq.value += 1;
+  formError.value = '';
+  ui.form = form;
+}
+
+function onTempConfirm() {
+  if (!requireAuth()) return;
+  const tp = tempPin.value;
+  if (!tp || tp.loading) return;
+  if (tp.source === 'map') addMode.value = false;
+  openForm({
+    mode: 'add',
+    prefill: {
+      lat: tp.lat, lng: tp.lng, title: tp.name || '', address: tp.address || '',
+      city: tp.city || '', province: tp.province || '', category: tp.category || '城市',
+    },
+  });
+}
+
+async function onMapClick({ lat, lng, zoom }) {
+  if (!requireAuth()) {
+    addMode.value = false;
+    return;
+  }
+  const clickZoom = Number.isFinite(Number(zoom)) ? Number(zoom) : 5;
+  addMode.value = true; // 保持标点模式：弹出尺度选项后，放大时仍可直接点击更精确的位置
+  selectedId.value = null;
+  menuOpen.value = false;
+  const seq = ++mapClickSeq;
+  if (!config.value.hasAmap) {
+    tempPin.value = mapDraftFromReverse({ lat, lng, zoom: clickZoom, result: null });
+    return;
+  }
+  tempPin.value = { lng, lat, source: 'map', loading: true, scope: mapScaleForZoom(clickZoom), canRefine: false };
+  try {
+    const { result } = await api.reverse(lng, lat);
+    if (seq !== mapClickSeq || !user.value) return; // 期间又点了别处、搜索或已登出
+    tempPin.value = mapDraftFromReverse({ lat, lng, zoom: clickZoom, result: result || null });
+  } catch {
+    if (seq !== mapClickSeq || !user.value) return; // 逆地理编码失败不阻塞添加
+    tempPin.value = mapDraftFromReverse({ lat, lng, zoom: clickZoom, result: null });
+  }
+}
+
+function toggleAddMode() {
+  if (addMode.value) {
+    exitAddMode();
+    return;
+  }
+  if (!requireAuth()) return;
+  mapClickSeq += 1;
+  addMode.value = true;
+  selectedId.value = null;
+  tempPin.value = null;
+  ui.form = null;
+  menuOpen.value = false;
+  toast('点击地图上的任意位置，标记你去过的地方');
+}
+
+/* ----------------------------- footprint CRUD ----------------------------- */
+
+function openEdit() {
+  const fp = selected.value;
+  if (!fp) return;
+  openForm({ mode: 'edit', footprint: fp });
+}
+
+function closeForm() {
+  if (formBusy.value) return;
+  ui.form = null;
+  formError.value = '';
+}
+
+async function submitForm(payload) {
+  formBusy.value = true;
+  formError.value = '';
+  try {
+    const fd = new FormData();
+    Object.entries(payload.fields).forEach(([k, v]) => {
+      fd.append(k, v == null ? '' : String(v));
+    });
+    payload.newFiles.forEach((n) => fd.append('photos', n.file, n.file.name));
+    // 缩略图必须与原图按下标一一对应，全部生成成功时才一起提交（否则服务端回退原图）
+    if (payload.newFiles.length && payload.newFiles.every((n) => n.thumb)) {
+      payload.newFiles.forEach((n, i) => fd.append('thumbs', n.thumb, `thumb-${i}.jpg`));
+    }
+
+    if (payload.mode === 'edit') {
+      fd.append('removePhotoIds', JSON.stringify(payload.removePhotoIds || []));
+      const { footprint, storage: st } = await api.updateFootprint(payload.id, fd);
+      upsertFootprint(footprint);
+      if (st) storage.value = st;
+      selectedId.value = footprint.id;
+      ui.form = null;
+      toast('足迹已更新', 'success');
+    } else {
+      const { footprint, storage: st } = await api.createFootprint(fd);
+      if (st) storage.value = st;
+      if (hasFilter.value) clearFilters();
+      upsertFootprint(footprint);
+      // 点亮后保持当前缩放：定位并展示预览弹窗，点「查看详情」再放大到街道级
+      selectedId.value = null;
+      ui.form = null;
+      toast('新的足迹已点亮 ✨', 'success');
+      tempPin.value = {
+        lng: footprint.lng,
+        lat: footprint.lat,
+        name: footprint.title || '新的足迹',
+        address: footprint.address || '',
+        city: footprint.city || '',
+        province: footprint.province || '',
+        category: footprint.category || '城市',
+        visitDate: footprint.visitDate || '',
+        footprintId: footprint.id,
+      };
+      flyTarget.value = { lng: footprint.lng, lat: footprint.lat, keepZoom: true, padLeft: 0, padRight: 0, padBottom: 0, ts: Date.now() };
+    }
+  } catch (e) {
+    if (e.status === 401) {
+      sessionEpoch += 1;
+      user.value = null;
+      footprints.value = [];
+      storage.value = null;
+      selectedId.value = null;
+      ui.form = null;
+      openAuth('login');
+    } else {
+      formError.value = e.message || '保存失败，请稍后再试';
+      if (e.status === 413) loadStorage(); // 空间不足：刷新一下容量显示
+    }
+  } finally {
+    formBusy.value = false;
+  }
+}
+
+async function deleteSelected() {
+  const fp = selected.value;
+  if (!fp) return;
+  try {
+    const res = await api.deleteFootprint(fp.id);
+    if (res.storage) storage.value = res.storage;
+    footprints.value = footprints.value.filter((f) => f.id !== fp.id);
+    selectedId.value = null;
+    ui.lightbox = null;
+    toast('已删除这条足迹');
+  } catch (e) {
+    toast(e.message || '删除失败', 'error');
+  }
+}
+
+function openLightbox(index) {
+  const fp = selected.value;
+  if (!fp || !fp.photos.length) return;
+  ui.lightbox = { photos: [...fp.photos], index, title: fp.title };
+}
+
+/* ------------------------------ misc UI ------------------------------ */
+
+function setFilter(key, value) {
+  filters[key] = value;
+}
+
+function clearFilters() {
+  filters.year = 'all';
+  filters.category = 'all';
+}
+
+function toggleTimeline() {
+  if (!user.value) return;
+  menuOpen.value = false;
+  ui.timeline = !ui.timeline;
+}
+
+function openStats() {
+  if (!user.value) return;
+  menuOpen.value = false;
+  ui.stats = true;
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark';
+  menuOpen.value = false;
+}
+
+function toggleMapStyle() {
+  mapStyle.value = mapStyle.value === 'satellite' ? 'vector' : 'satellite';
+}
+
+function onLocate() {
+  menuOpen.value = false;
+  const p = mapRef.value?.locateUser();
+  if (!p) return;
+  p.then(() => toast('已定位到当前位置', 'success')).catch((e) => toast(e.message || '定位失败', 'error'));
+}
+
+/* ------------------------------ 连线设置 ------------------------------ */
+
+function openRouteManager() {
+  if (!user.value) {
+    toast('登录后可以挑选参与连线的足迹');
+    openAuth('login');
+    return;
+  }
+  routeBusy.value = false;
+  menuOpen.value = false;
+  ui.timeline = false;
+  ui.route = true;
+}
+
+function closeRouteManager() {
+  if (routeBusy.value) return;
+  ui.route = false;
+}
+
+async function saveRouteSelection(ids) {
+  if (routeBusy.value) return;
+  routeBusy.value = true;
+  try {
+    const res = await api.saveRoute(ids);
+    const selected = new Set(res.footprintIds || ids);
+    footprints.value = footprints.value.map((f) => ({ ...f, inRoute: selected.has(f.id) }));
+    ui.route = false;
+    const n = selected.size;
+    toast(n < 2 ? '已保存连线设置，至少选择 2 站才会显示连线' : `已保存旅行连线（${n} 站）`, 'success');
+  } catch (err) {
+    toast(err.message || '保存连线失败，请稍后再试', 'error');
+  } finally {
+    routeBusy.value = false;
+  }
+}
+
+async function toggleSelectedRoute() {
+  const fp = selected.value;
+  if (!fp || routeItemBusy.value != null) return;
+  const next = fp.inRoute === false;
+  routeItemBusy.value = fp.id;
+  try {
+    const res = await api.setFootprintRoute(fp.id, next);
+    upsertFootprint(res.footprint);
+    toast(next ? '已加入旅行连线' : '已移出旅行连线', 'success');
+  } catch (err) {
+    toast(err.message || '操作失败，请稍后再试', 'error');
+  } finally {
+    routeItemBusy.value = null;
+  }
+}
+
+/* -------------------- 本地版：设置（高德 Key + 版本更新） -------------------- */
+
+const settingsBusy = ref(false);
+
+function openSettings(focus = 'top') {
+  menuOpen.value = false;
+  settingsBusy.value = false;
+  ui.keyNotice = false;
+  ui.settingsFocus = focus;
+  ui.settings = true;
+}
+
+function closeSettings() {
+  if (settingsBusy.value) return;
+  ui.settings = false;
+}
+
+function onKeyUpdated(res) {
+  config.value = { ...config.value, ...res };
+  settingsBusy.value = false;
+  ui.settings = false;
+  toast(res.hasCustomKey ? '已保存并启用自己的高德 Key' : '已改回内置默认高德 Key', 'success');
+}
+
+function onKey(e) {
+  if (e.key !== 'Escape') return;
+  if (closePrompt.value) { answerClose('cancel'); return; }
+  if (ui.lightbox) { ui.lightbox = null; return; }
+  if (ui.route) { if (!routeBusy.value) ui.route = false; return; }
+  if (ui.security) { if (!securityBusy.value) ui.security = false; return; }
+  if (ui.settings) { if (!settingsBusy.value) ui.settings = false; return; }
+  if (ui.keyNotice) { ui.keyNotice = false; return; }
+  if (ui.form) { closeForm(); return; }
+  if (ui.stats) { ui.stats = false; return; }
+  if (ui.auth) { closeAuth(); return; }
+  if (menuOpen.value) { menuOpen.value = false; return; }
+  if (addMode.value) { exitAddMode(); return; }
+  if (tempPin.value) { tempPin.value = null; return; }
+  if (selectedId.value != null) selectedId.value = null;
+}
+
+/* ------------------------------ watchers ------------------------------ */
+
+watch(theme, (t) => {
+  document.documentElement.classList.toggle('dark', t === 'dark');
+  localStorage.setItem('shj-theme', t);
+}, { immediate: true });
+
+watch(mapStyle, (v) => localStorage.setItem('shj-map-style', v));
+watch(showRoute, (v) => localStorage.setItem('shj-route', v ? '1' : '0'));
+
+/* ------------------------------ lifecycle ------------------------------ */
+
+onMounted(async () => {
+  window.addEventListener('keydown', onKey);
+  initUpdates();
+  initClosePrompt();
+  const [meRes, cfg] = await Promise.all([api.me().catch(() => null), api.config().catch(() => null)]);
+  if (meRes?.user) user.value = meRes.user;
+  if (cfg) config.value = { ...config.value, ...cfg };
+  if (user.value) await Promise.all([loadFootprints(), loadStorage()]);
+  booting.value = false;
+  // 本地版未填写自己的高德 Key：只在第一次启动时提醒一次（之后记在 preferences.json）
+  if (config.value.keySettingsEnabled && config.value.usingDefaultKey) {
+    const prefs = window.manjiDesktop?.prefs;
+    let shown = false;
+    try {
+      shown = (await prefs?.getKeyNoticeShown?.()) === true;
+    } catch { /* 读不到偏好时按未提醒处理 */ }
+    if (!shown) {
+      ui.keyNotice = true;
+      try { await prefs?.markKeyNoticeShown?.(); } catch { /* ignore */ }
+    }
+  }
+});
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+</script>
+
+<template>
+  <div class="app-shell">
+    <MapView
+      ref="mapRef"
+      :footprints="filteredFootprints"
+      :selected-id="selectedId"
+      :map-style="mapStyle"
+      :show-route="showRoute"
+      :add-mode="addMode"
+      :temp-pin="tempPin"
+      :fly-target="flyTarget"
+      @select="selectFromMap"
+      @map-click="onMapClick"
+      @temp-confirm="onTempConfirm"
+      @temp-detail="onTempDetail"
+      @temp-refine="onTempRefine"
+      @temp-close="onTempClose"
+    />
+
+    <!-- 品牌 -->
+    <header class="brand glass">
+      <div class="brand-seal serif" aria-hidden="true"><span>漫</span><span>迹</span></div>
+      <div class="brand-text">
+        <h1 class="serif">漫迹</h1>
+        <p>把走过的路，留在地图上</p>
+      </div>
+    </header>
+
+    <!-- 搜索 -->
+    <SearchBar class="top-search" :provider="config.searchProvider" @select="onSearchSelect" />
+
+    <!-- 右上操作 -->
+    <nav class="top-actions glass">
+      <button type="button" class="nav-btn" :class="{ active: ui.timeline }" :disabled="!user" title="足迹册" @click="toggleTimeline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
+        <span>足迹册</span>
+        <em v-if="user && footprints.length" class="nav-badge">{{ footprints.length }}</em>
+      </button>
+      <button type="button" class="nav-btn" :disabled="!user" title="旅行统计" @click="openStats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
+        <span>统计</span>
+      </button>
+      <span class="nav-divider"></span>
+      <button
+        v-if="config.keySettingsEnabled"
+        type="button"
+        class="nav-icon settings-btn"
+        :class="{ 'key-warn': config.usingDefaultKey }"
+        :title="config.usingDefaultKey ? '设置（正在使用默认高德 Key）' : '设置'"
+        @click="openSettings()"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.6.67 1.03 1.29 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.97Z" /></svg>
+        <i v-if="config.usingDefaultKey" class="key-dot"></i>
+      </button>
+      <button type="button" class="nav-icon" :title="theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'" @click="toggleTheme">
+        <svg v-if="theme === 'dark'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2" /><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6" /></svg>
+        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5Z" /></svg>
+      </button>
+
+      <template v-if="user">
+        <button type="button" class="avatar-btn" :title="user.username" @click="menuOpen = !menuOpen">{{ user.username.slice(0, 1).toUpperCase() }}</button>
+        <transition name="drop">
+          <div v-if="menuOpen" class="user-menu">
+            <div class="um-name">{{ user.username }}</div>
+            <div v-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
+            <div class="um-sub">已登录 · {{ config.keySettingsEnabled ? '数据保存在本机' : '足迹云端同步' }}</div>
+            <div v-if="storage" class="um-storage">
+              <div class="um-storage-row">
+                <span>存储空间</span>
+                <span class="um-storage-num" :class="{ warn: storage.percent != null && storage.percent >= 85 }">
+                  {{ formatBytes(storage.usedBytes) }}<template v-if="!storage.unlimited"> / {{ formatBytes(storage.quotaBytes) }}</template>
+                </span>
+              </div>
+              <div v-if="!storage.unlimited" class="um-bar" role="progressbar" :aria-valuenow="storage.percent" aria-valuemin="0" aria-valuemax="100" aria-label="照片存储空间">
+                <i :class="{ warn: storage.percent >= 85, full: storage.percent >= 100 }" :style="{ width: Math.min(100, storage.percent) + '%' }"></i>
+              </div>
+              <p v-if="!storage.unlimited && storage.percent >= 85" class="um-storage-tip">
+                {{ storage.percent >= 100 ? '空间已满，删除旧照片后才能继续上传' : '空间快满了，删除部分旧照片可释放容量' }}
+              </p>
+            </div>
+            <button type="button" class="um-action um-security" @click="openSecurity">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.4 7.5 9.5 4.4-1.1 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="m9 12 2.2 2.2L15.2 10" /></svg>
+              <span>账号与安全</span>
+            </button>
+            <button type="button" class="um-logout" @click="logout">退出登录</button>
+          </div>
+        </transition>
+        <div v-if="menuOpen" class="menu-backdrop" @click="menuOpen = false"></div>
+      </template>
+      <button v-else type="button" class="btn primary nav-login" @click="openAuth('login')">登录 / 注册</button>
+    </nav>
+
+    <!-- 筛选提示 -->
+    <transition name="drop">
+      <div v-if="user && hasFilter" class="filter-note glass">
+        <span>筛选中：{{ filterText }}</span>
+        <button type="button" @click="clearFilters">清除筛选</button>
+      </div>
+    </transition>
+
+    <!-- 地图工具 -->
+    <div class="map-tools">
+      <button type="button" class="tool-btn" :class="{ active: mapStyle === 'satellite' }" :title="mapStyle === 'satellite' ? '切回标准地图' : '切换卫星影像'" @click="toggleMapStyle">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 6-3 6 3 6-3v13l-6 3-6-3-6 3Z" /><path d="M9 4v13M15 7v13" /></svg>
+        <span>{{ mapStyle === 'satellite' ? '地图' : '卫星' }}</span>
+      </button>
+      <div class="route-tool">
+        <button
+          type="button"
+          class="tool-btn route-main"
+          :class="{ active: showRoute }"
+          :aria-pressed="showRoute"
+          :title="showRoute ? '隐藏旅行连线' : '显示旅行连线'"
+          @click="showRoute = !showRoute"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="6" r="2.2" /><path d="M7 16.5c3-1 2.5-5 5-6s3-3.5 5-4.5" stroke-dasharray="2 3.5" /></svg>
+          <span>连线</span>
+          <em v-if="user && routeSelectedCount" class="tool-count" title="已加入连线的足迹数">{{ routeSelectedCount }}</em>
+        </button>
+        <button
+          type="button"
+          class="tool-cfg"
+          title="选择参与连线的足迹"
+          aria-label="选择参与连线的足迹"
+          @click="openRouteManager"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 右下角：定位 + 添加 -->
+    <div class="fab-wrap">
+      <button type="button" class="round-btn" title="定位到我" @click="onLocate">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
+      </button>
+      <button type="button" class="fab" :class="{ active: addMode }" :title="addMode ? '取消添加 (Esc)' : '添加足迹'" @click="toggleAddMode">
+        <svg v-if="!addMode" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
+    </div>
+
+    <!-- 新手引导 / 空状态 -->
+    <div v-if="!booting && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route" class="onboarding-wrap">
+      <div v-if="!user" class="onboarding glass">
+        <div class="ob-kicker serif">TRAVEL ATLAS</div>
+        <h2 class="serif">把每一段旅程，钉在地图上</h2>
+        <p>搜索地点、点亮足迹、上传照片、写下故事。登录后，你的足迹和照片只属于你自己。</p>
+        <div class="ob-actions">
+          <button type="button" class="btn primary" @click="openAuth('register')">注册账号</button>
+          <button type="button" class="btn ghost" @click="openAuth('login')">我有账号，去登录</button>
+        </div>
+      </div>
+      <div v-else-if="!footprints.length" class="onboarding glass">
+        <div class="ob-kicker serif">FIRST STOP</div>
+        <h2 class="serif">地图上还没有你的足迹</h2>
+        <p>点击下方按钮，在地图上选一个去过的地方；也可以用顶部搜索框找到城市或景点，再点「在这里添加足迹」。</p>
+        <div class="ob-actions">
+          <button type="button" class="btn primary" @click="toggleAddMode">在地图上标记第一站</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 添加模式提示 -->
+    <div v-if="addMode" class="hint-bar">{{ addHint }}</div>
+
+    <!-- 面板与弹窗 -->
+    <TimelineDrawer
+      :open="ui.timeline && !!user"
+      :footprints="filteredFootprints"
+      :selected-id="selectedId"
+      :filters="filters"
+      :years="years"
+      :total-count="footprints.length"
+      @close="ui.timeline = false"
+      @select="selectFromTimeline"
+      @year="setFilter('year', $event)"
+      @category="setFilter('category', $event)"
+    />
+
+    <FootprintPanel
+      :footprint="selected"
+      :route-busy="routeItemBusy != null && routeItemBusy === selected?.id"
+      @close="selectedId = null"
+      @edit="openEdit"
+      @delete="deleteSelected"
+      @photo="openLightbox"
+      @toggle-route="toggleSelectedRoute"
+    />
+
+    <FootprintForm
+      v-if="ui.form"
+      :key="formSeq"
+      :mode="ui.form.mode"
+      :prefill="ui.form.prefill"
+      :footprint="ui.form.footprint"
+      :saving="formBusy"
+      :error="formError"
+      @close="closeForm"
+      @submit="submitForm"
+    />
+
+    <RouteModal
+      v-if="ui.route && user"
+      :footprints="footprints"
+      :busy="routeBusy"
+      @close="closeRouteManager"
+      @save="saveRouteSelection"
+    />
+
+    <StatsModal v-if="ui.stats" :footprints="footprints" @close="ui.stats = false" />
+
+    <AuthModal
+      v-if="ui.auth"
+      :mode="ui.authMode"
+      :email-enabled="config.emailEnabled"
+      :busy="authBusy"
+      :error="authError"
+      @close="closeAuth"
+      @switch="switchAuth"
+      @submit="submitAuth"
+    />
+
+    <AccountSecurityModal
+      v-if="ui.security && user"
+      :user="user"
+      :email-enabled="config.emailEnabled"
+      @close="closeSecurity"
+      @notify="onSecurityNotify"
+      @busy="securityBusy = $event"
+      @user-updated="onUserUpdated"
+    />
+
+    <LightboxView
+      v-if="ui.lightbox"
+      :photos="ui.lightbox.photos"
+      :index="ui.lightbox.index"
+      :title="ui.lightbox.title"
+      @close="ui.lightbox = null"
+    />
+
+    <KeyNoticeModal
+      v-if="ui.keyNotice && !ui.settings"
+      @close="ui.keyNotice = false"
+      @open-settings="openSettings('key')"
+    />
+
+    <SettingsModal
+      v-if="ui.settings"
+      :info="config"
+      :update="updateState"
+      :update-busy="updateBusy"
+      :update-check-disabled="updateCheckDisabled"
+      :update-button-text="updateButtonText"
+      :update-checked-manually="updateCheckedManually"
+      :focus-section="ui.settingsFocus"
+      @close="closeSettings"
+      @busy="settingsBusy = $event"
+      @updated="onKeyUpdated"
+      @check-update="checkUpdate"
+      @install-update="installUpdate"
+    />
+
+    <!-- 桌面版：关闭窗口二次确认 -->
+    <div v-if="closePrompt" class="modal-mask close-confirm-mask" @mousedown.self="answerClose('cancel')">
+      <div class="modal-card close-confirm-card" role="dialog" aria-modal="true" aria-labelledby="close-confirm-title">
+        <header class="modal-head">
+          <div>
+            <span class="modal-kicker">CLOSE MANJI</span>
+            <h2 id="close-confirm-title" class="serif">关闭漫迹</h2>
+          </div>
+          <button type="button" class="icon-btn" title="取消" @click="answerClose('cancel')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <p class="close-desc">要把漫迹最小化到系统托盘继续在后台运行，还是直接退出？</p>
+          <p class="close-tip">最小化到托盘后程序仍在后台运行，点击任务栏右下角的漫迹图标即可重新打开；选择直接退出会结束程序。</p>
+          <label class="close-remember">
+            <input v-model="rememberClose" type="checkbox" />
+            <span>记住我的选择，下次不再询问</span>
+          </label>
+        </div>
+        <footer class="modal-foot close-foot">
+          <button type="button" class="btn ghost" @click="answerClose('cancel')">取消</button>
+          <div class="close-foot-right">
+            <button type="button" class="btn ghost close-quit-btn" @click="answerClose('quit')">直接退出</button>
+            <button type="button" class="btn primary close-tray-btn" @click="answerClose('tray')">最小化到托盘</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 桌面版：更新已下载，提示重启安装 -->
+    <transition name="drop">
+      <div v-if="updateState?.status === 'downloaded'" class="update-ready glass" role="status">
+        <span class="update-ready-dot"></span>
+        <div class="update-ready-text">
+          <strong>新版本 v{{ updateState.version }} 已就绪</strong>
+          <span>重启漫迹即可完成更新，本地数据不受影响</span>
+        </div>
+        <button type="button" class="btn primary" @click="installUpdate">重启并更新</button>
+      </div>
+    </transition>
+
+    <!-- 轻提示 -->
+    <div class="toast-stack">
+      <transition-group name="toast">
+        <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">{{ t.text }}</div>
+      </transition-group>
+    </div>
+  </div>
+</template>

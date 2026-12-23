@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+
+# runtime data
+server/data/
+server/uploads/
+
+# build output
+client/dist/
+
+# env
+.env
+server/.env
+.env.local
+desktop/default-key.txt
+
+# reference downloads (third-party projects, not part of the app)
+reference/
+
+# desktop generated / sync / local test artifacts
+desktop/node_modules/
+desktop/release/
+desktop/server/
+desktop/client/
+desktop/screenshots/
+
+# logs / editor
+*.log
+.DS_Store
+.idea/
+.vscode/
