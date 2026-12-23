@@ -1,4 +1,5 @@
 <script setup>
+import { previewUrl, vThumbnail } from '../photos.js';
 import { computed } from 'vue';
 import { CATEGORIES, categoryMeta, formatDate, yearOf } from '../utils.js';
 
@@ -89,7 +90,7 @@ const grouped = computed(() => {
             @click="emit('select', fp.id)"
           >
             <span class="tl-thumb">
-              <img v-if="fp.photos.length" :src="fp.photos[0].thumbUrl || fp.photos[0].url" alt="" loading="lazy" decoding="async" />
+              <img v-if="previewUrl(fp.photos?.[0])" v-thumbnail="previewUrl(fp.photos[0])" alt="" loading="lazy" decoding="async" />
               <span v-else class="tl-thumb-emoji" :style="{ background: categoryMeta(fp.category).color }">{{ categoryMeta(fp.category).emoji }}</span>
             </span>
             <span class="tl-info">

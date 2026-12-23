@@ -1,0 +1,150 @@
+// 先 npm run build，再 node scripts/performance-ui-check.mjs。仅操作临时 SQLite 和本地照片。
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launchBrowser } from './cdp.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'manji-perf-ui-'));
+const dataDir = path.join(tmp, 'data');
+const uploadsDir = path.join(tmp, 'uploads');
+const PORT = 3118;
+const DEBUG_PORT = 9418;
+const BASE = `http://127.0.0.1:${PORT}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const env = {
+  ...process.env,
+  PHOTO_STORAGE: 'local',
+  PORT: String(PORT),
+  HOST: '127.0.0.1',
+  DATA_DIR: dataDir,
+  UPLOADS_DIR: uploadsDir,
+  EMAIL_TEST_SINK: path.join(tmp, 'sink.log'),
+};
+delete env.ALLOW_KEY_SETTINGS;
+
+const seeded = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/seed.js'], {
+  cwd: path.join(root, 'server'), env, encoding: 'utf8',
+});
+if (seeded.status !== 0) {
+  console.error(seeded.stdout, seeded.stderr);
+  process.exit(1);
+}
+
+const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/index.js'], {
+  cwd: path.join(root, 'server'), env, stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverLog = '';
+server.stdout.on('data', (d) => { serverLog += d.toString(); });
+server.stderr.on('data', (d) => { serverLog += d.toString(); });
+
+let browser;
+try {
+  let healthy = false;
+  for (let i = 0; i < 60 && !healthy; i += 1) {
+    await sleep(250);
+    try {
+      const r = await fetch(`${BASE}/api/health`).then((x) => x.json());
+      healthy = r.ok === true;
+    } catch { /* 启动中 */ }
+  }
+  if (!healthy) throw new Error(`临时服务未就绪：${serverLog.slice(-1000)}`);
+
+  browser = await launchBrowser({ width: 1440, height: 900, port: DEBUG_PORT });
+  await browser.send('Network.enable');
+  await browser.send('Network.setCacheDisabled', { cacheDisabled: true });
+  const requests = [];
+  browser.on('Network.requestWillBeSent', ({ request }) => {
+    if (request.url.startsWith(BASE)) requests.push(new URL(request.url).pathname);
+  });
+  const attempts = new Map();
+  let held, failing;
+  browser.on('Fetch.requestPaused', ({ requestId, request }) => {
+    const url = new URL(request.url);
+    if (url.pathname.includes('leaflet-')) {
+      if (held) return browser.send('Fetch.continueRequest', { requestId });
+      held = requestId;
+      return;
+    }
+    failing ??= url.search;
+    if (!attempts.has(url.search)) attempts.set(url.search, []);
+    attempts.get(url.search).push(url.host);
+    if (url.search === failing) return browser.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+    return browser.send('Fetch.fulfillRequest', {
+      requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'image/png' }],
+      body: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    });
+  });
+  await browser.send('Fetch.enable', { patterns: [
+    { urlPattern: '*assets/leaflet-*.js' }, { urlPattern: 'https://*.is.autonavi.com/*' },
+  ] });
+  await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.live = new Set();
+    const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+    URL.createObjectURL = b => { const url = create(b); live.add(url); return url; };
+    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
+  ` });
+  await browser.send('Page.navigate', { url: BASE + '/' });
+  await browser.waitFor("document.querySelector('.nav-login')");
+  assert.ok(held);
+  assert.ok(!requests.some(p => /AuthModal|FootprintForm|StatsModal|LightboxView/.test(p)));
+  await browser.click('.nav-login');
+  await browser.waitFor("document.querySelector('.auth-form')");
+  assert.equal(attempts.size, 0);
+  await browser.send('Fetch.continueRequest', { requestId: held });
+  await browser.waitFor("document.querySelector('.leaflet-tile-loaded')");
+  await sleep(2200);
+  assert.equal(attempts.get(failing).length, 3);
+  assert.equal(new Set(attempts.get(failing)).size, 3);
+  const priorities = await browser.eval("[...document.querySelectorAll('.leaflet-tile')].map(t => t.fetchPriority)");
+  assert.ok(priorities.includes('low') && priorities.includes('high'));
+  console.log('✓ 暂停地图引擎期间可打开登录框，瓦片优先级分层，失败最多换域重试两次');
+  const login = await browser.eval("fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'demo@example.com',password:'demo1234'})}).then(r=>r.json())");
+  assert.ok(login?.user);
+  await browser.reload();
+  const countPhotos = () => requests.filter(p => p.startsWith('/api/photos/'));
+  await browser.waitFor("document.querySelector('.fp-pin-photo img[src^=blob]')");
+  const toggle = () => browser.click('.top-actions .nav-btn');
+  await toggle();
+  await browser.waitFor("document.querySelector('.tl-thumb img[src^=blob]')");
+  await sleep(450);
+  const first = countPhotos();
+  assert.ok(first.length && first.every(p => p.includes('-thumb-')));
+  assert.equal(new Set(first).size, first.length);
+  await toggle();
+  await browser.waitFor("!document.querySelector('.timeline-panel')");
+  await toggle();
+  await browser.waitFor("document.querySelector('.tl-thumb img[src^=blob]')");
+  await sleep(450);
+  assert.deepEqual(countPhotos(), first);
+  console.log('✓ 地图和足迹册共享 ' + first.length + ' 张缩略图，重开无重复下载，未请求原图');
+  const card = '.tl-card:has(.tl-thumb img[src^=blob])';
+  const thumb = await browser.eval(`document.querySelector('${card} img').src`);
+  await browser.click(card);
+  await browser.waitFor("document.querySelector('.detail-hero img')?.naturalWidth");
+  const original = await browser.eval("document.querySelector('.detail-hero img').src");
+  await browser.click('.detail-hero img');
+  await browser.waitFor("document.querySelector('.lightbox img')?.naturalWidth");
+  assert.equal(await browser.eval("document.querySelector('.lightbox img').src"), original);
+  assert.equal(countPhotos().filter(p => !p.includes('-thumb-')).length, 1);
+  await browser.click('.lb-close');
+  await browser.click('.detail-foot .danger-ghost');
+  await browser.click('.detail-foot .danger');
+  await browser.waitFor("!document.querySelector('.detail-panel')");
+  assert.equal(await browser.eval(`live.has('${original}') || live.has('${thumb}')`), false);
+  assert.ok(await browser.eval('live.size > 0'));
+  await browser.eval("new BroadcastChannel('manji-session').postMessage({ type: 'session' })");
+  await browser.waitFor("document.querySelector('.nav-login') && !live.size && !document.querySelector('img[src^=blob]')");
+  assert.deepEqual(browser.errors, []);
+  console.log('✓ 详情和灯箱共享原图，删除和跨标签换号后释放私人照片');
+} finally {
+  if (browser) await browser.close();
+  server.kill();
+  await sleep(300);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

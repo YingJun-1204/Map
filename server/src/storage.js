@@ -36,6 +36,7 @@ export function createStorage(mode = config.storageMode) {
     async put(name, file, type) {
       const body = fs.createReadStream(file);
       try {
+        // CAM 未授权分块上传。大于 1 MiB 的照片也必须走简单上传。
         await cos.putObject({ ...params(name), Body: body, ContentType: type, ACL: 'private',
           Headers: { 'x-cos-forbid-overwrite': 'true' } });
       } catch (err) {

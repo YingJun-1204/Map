@@ -1,6 +1,8 @@
 <script setup>
+import { bindPhoto, previewUrl, unbindPhoto } from '../photos.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import L from 'leaflet';
+import { MapTiles } from '../mapTiles.js';
 import 'leaflet.markercluster';
 import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
 
@@ -14,7 +16,7 @@ const props = defineProps({
   flyTarget: { type: Object, default: null }, // { lng, lat, zoom, keepZoom, padLeft, padRight, ts }
 });
 
-const emit = defineEmits(['select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close']);
+const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close']);
 
 const MIN_ZOOM = 3;
 const MAX_ZOOM = 18;
@@ -28,6 +30,7 @@ const zoomPercent = computed(() => {
 
 let map = null;
 const tileLayers = {}; // 标准/卫星两个瓦片层各保留一份，切换时不重新创建、切回可复用缓存
+let initialFrame;
 let clusterGroup = null;
 let routeCasing = null;
 let routeLine = null;
@@ -53,7 +56,7 @@ function setTiles(style) {
     if (k !== key && map.hasLayer(layer)) map.removeLayer(layer);
   }
   if (!tileLayers[key]) {
-    tileLayers[key] = L.tileLayer(TILE_URLS[key], {
+    tileLayers[key] = new MapTiles(TILE_URLS[key], {
       subdomains: '1234',
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
@@ -61,6 +64,8 @@ function setTiles(style) {
       updateWhenZooming: false,
       keepBuffer: 3,
     });
+    tileLayers[key].on('tileunload tileabort', ({ tile }) => tile.cancelRetry?.());
+    tileLayers[key].once('tileload', () => emit('map-ready'));
   }
   if (!map.hasLayer(tileLayers[key])) tileLayers[key].addTo(map);
 }
@@ -70,16 +75,15 @@ function setTiles(style) {
 function iconFor(fp, selected = fp.id === props.selectedId) {
   const meta = categoryMeta(fp.category);
   const first = fp.photos?.[0];
-  // 标记用缩略图（~25KB），没有缩略图时回退原图
-  const photo = first?.thumbUrl || first?.url;
+  const photo = previewUrl(first);
   const inner = photo
-    ? `<div class="fp-pin-photo"><img src="${escapeHtml(photo)}" alt="" draggable="false" decoding="async" /></div>`
+    ? `<div class="fp-pin-photo"><img alt="" draggable="false" decoding="async" /></div>`
     : `<div class="fp-pin-dot" style="background:${meta.color}"><span>${meta.emoji}</span></div>`;
   const html = `<div class="fp-pin ${photo ? 'has-photo' : 'no-photo'}${selected ? ' is-selected' : ''}" style="--pin-color:${meta.color}">${inner}<div class="fp-pin-tip"></div></div>`;
   return L.divIcon({ className: 'fp-marker', html, iconSize: [48, 56], iconAnchor: [24, 54] });
 }
 
-const sigOf = (fp) => `${fp.lat},${fp.lng}|${fp.category}|${fp.photos?.[0]?.thumbUrl || fp.photos?.[0]?.url || ''}`;
+const sigOf = (fp) => `${fp.lat},${fp.lng}|${fp.category}|${previewUrl(fp.photos?.[0])}`;
 
 /** 增量同步标记：只为新增 / 内容有变化的足迹创建标记，其余保留原实例 */
 function syncMarkers() {
@@ -105,6 +109,18 @@ function syncMarkers() {
     });
     const id = fp.id;
     marker.on('click', () => emit('select', id));
+    const url = previewUrl(fp.photos?.[0]);
+    if (url) {
+      let image;
+      marker.on('add', () => {
+        image = marker.getElement()?.querySelector('.fp-pin-photo img');
+        if (image) bindPhoto(image, url);
+      });
+      marker.on('remove', () => {
+        if (image) unbindPhoto(image);
+        image = null;
+      });
+    }
     markers.set(fp.id, marker);
     markerSig.set(fp.id, sig);
     toAdd.push(marker);
@@ -389,8 +405,11 @@ onMounted(() => {
     if (props.addMode) emit('map-click', { lat: e.latlng.lat, lng: e.latlng.lng, zoom: map.getZoom() });
   });
 
-  syncMarkers();
-  renderRoute();
+  // 先让底图和控件进入绘制队列，再批量挂载已有足迹。
+  initialFrame = requestAnimationFrame(() => {
+    syncMarkers();
+    renderRoute();
+  });
   renderTempPin();
   if (props.flyTarget) flyToTarget(props.flyTarget);
 
@@ -398,6 +417,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cancelAnimationFrame(initialFrame);
   markers.clear();
   markerSig.clear();
   fpById.clear();

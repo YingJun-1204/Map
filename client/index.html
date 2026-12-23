@@ -6,12 +6,22 @@
     <meta name="description" content="漫迹 —— 把走过的路，留在地图上。记录旅行足迹、照片与故事的个人地图。" />
     <meta name="theme-color" content="#f6f1e7" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preconnect" href="https://webrd01.is.autonavi.com" crossorigin />
-    <link rel="preconnect" href="https://webst01.is.autonavi.com" crossorigin />
+    <link rel="preconnect" href="https://webrd01.is.autonavi.com" />
+    <link rel="preconnect" href="https://webrd02.is.autonavi.com" />
+    <link rel="preconnect" href="https://webrd03.is.autonavi.com" />
+    <link rel="preconnect" href="https://webrd04.is.autonavi.com" />
     <title>漫迹 · 旅行足迹地图</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-shell" aria-hidden="true">
+        <header class="brand glass">
+          <div class="brand-seal serif"><span>漫</span><span>迹</span></div>
+          <div class="brand-text"><h1 class="serif">漫迹</h1><p>把走过的路，留在地图上</p></div>
+        </header>
+        <div class="searchbar glass top-search"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

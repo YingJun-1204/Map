@@ -1,4 +1,5 @@
 <script setup>
+import { previewUrl, vThumbnail } from '../photos.js';
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import { CATEGORIES, compressImage, todayStr } from '../utils.js';
 
@@ -207,7 +208,8 @@ onBeforeUnmount(() => {
             @drop.prevent="onDrop"
           >
             <div v-for="p in existing" :key="'e' + p.id" class="pe-item" :class="{ removed: p.remove }">
-              <img :src="p.thumbUrl || p.url" alt="" loading="lazy" />
+              <img v-if="previewUrl(p)" v-thumbnail="previewUrl(p)" alt="" loading="lazy" />
+              <span v-else class="pe-filename">{{ p.name || '照片' }}</span>
               <button type="button" class="pe-btn" :title="p.remove ? '恢复这张照片' : '移除这张照片'" @click="p.remove = !p.remove">{{ p.remove ? '↺' : '×' }}</button>
               <span v-if="p.remove" class="pe-mask">将删除</span>
             </div>
