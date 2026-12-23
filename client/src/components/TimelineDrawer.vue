@@ -15,13 +15,9 @@ const emit = defineEmits(['close', 'select', 'year', 'category']);
 const isFiltered = computed(() => props.filters.year !== 'all' || props.filters.category !== 'all');
 
 const grouped = computed(() => {
-  const sorted = [...props.footprints].sort((a, b) => {
-    if (a.visitDate === b.visitDate) return b.id - a.id;
-    return (b.visitDate || '').localeCompare(a.visitDate || '');
-  });
   const groups = [];
   const map = new Map();
-  for (const fp of sorted) {
+  for (const fp of props.footprints) {
     const y = yearOf(fp.visitDate);
     if (!map.has(y)) {
       map.set(y, { year: y, items: [] });

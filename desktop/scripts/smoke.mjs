@@ -11,8 +11,9 @@ import electronPath from 'electron';
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const shotsDir = path.join(desktopDir, 'screenshots');
 fs.mkdirSync(shotsDir, { recursive: true });
-// 仅用于测试「保存自己的 Key」流程：从 main.mjs 读取内置默认 Key 当作一个已知可用的 Key
-const ownerKey = /DEFAULT_AMAP_KEY = '([0-9a-fA-F]{32})'/.exec(fs.readFileSync(path.join(desktopDir, 'main.mjs'), 'utf8'))?.[1] || '';
+// 仅显式提供测试用 Key 时执行真实保存和清除流程。
+const ownerKey = process.env.MANJI_SMOKE_AMAP_KEY || '';
+if (ownerKey && !/^[a-zA-Z0-9]{16,64}$/.test(ownerKey)) throw new Error('测试 Key 格式错误');
 
 // 测试已解包/安装后的可执行文件时，设置 MANJI_SMOKE_EXE=...exe 与 MANJI_SMOKE_DATA_DIR=临时数据目录
 const smokeExe = process.env.MANJI_SMOKE_EXE || '';
@@ -112,25 +113,38 @@ try {
   if (!brand.hasMap) throw new Error('地图容器未渲染');
   step(`界面加载: ${brand.title}（${brand.href}）`);
 
-  // —— 默认 Key 提醒弹窗（未填写自己的 Key 时） ——
-  await waitFor("document.querySelector('.key-notice-card')", 10000, '默认 Key 提醒弹窗');
-  const noticeText = await evaluate("document.querySelector('.key-notice-card')?.innerText || ''");
-  if (!noticeText.includes('默认高德 Key') || !noticeText.includes('额度') || !noticeText.includes('不设置')) {
-    throw new Error(`提醒弹窗文案异常: ${noticeText.slice(0, 150)}`);
+  const initialConfig = await evaluate("fetch('/api/config').then(r => r.json())");
+  if (!initialConfig.keySettingsEnabled || initialConfig.demoEnabled || initialConfig.emailEnabled) {
+    throw new Error('桌面版应支持本机 Key 设置且不提供网页体验账号或邮箱注册');
   }
-  await screenshot('desktop-key-notice.png');
-  step('首次启动弹出「正在使用默认高德 Key」提醒（含额度不足说明）');
+  const { usingDefaultKey } = initialConfig;
+  const settingsFile = path.join(dataDir, 'data', 'settings.json');
+
+  if (usingDefaultKey) {
+    // —— 默认 Key 提醒弹窗（未填写自己的 Key 时） ——
+    await waitFor("document.querySelector('.key-notice-card')", 10000, '默认 Key 提醒弹窗');
+    const noticeText = await evaluate("document.querySelector('.key-notice-card')?.innerText || ''");
+    if (!noticeText.includes('默认高德 Key') || !noticeText.includes('额度') || !noticeText.includes('不设置')) {
+      throw new Error(`提醒弹窗文案异常: ${noticeText.slice(0, 150)}`);
+    }
+    await screenshot('desktop-key-notice.png');
+    step('首次启动弹出「正在使用默认高德 Key」提醒（含额度不足说明）');
+  } else {
+    if (await evaluate("!!document.querySelector('.key-notice-card')")) throw new Error('无默认 Key 时不应提示公共额度');
+    step('无内置 Key，检查独立桌面版配置通过');
+  }
 
   // 自动更新桥：状态接口可用（开发/测试模式 enabled=false，打包正式运行时为 true）
   const upd = await evaluate("window.manjiDesktop?.updates ? window.manjiDesktop.updates.getState() : null");
   if (!upd || typeof upd.enabled !== 'boolean' || !upd.currentVersion) throw new Error(`自动更新桥异常: ${JSON.stringify(upd)}`);
   step(`自动更新桥可用（当前版本 ${upd.currentVersion}，enabled=${upd.enabled}）`);
 
-  // 点击「去填写自己的 Key」→ 打开设置弹窗（版本与更新 + 高德 Key 两个区域）
-  await evaluate("document.querySelector('.key-notice-card .modal-foot .primary').click()");
+  await evaluate(usingDefaultKey
+    ? "document.querySelector('.key-notice-card .modal-foot .primary').click()"
+    : "document.querySelector('.settings-btn').click()");
   await waitFor("document.querySelector('.settings-card') && !document.querySelector('.key-notice-card')", 5000, '设置弹窗');
   const settingsText = await evaluate("document.querySelector('.settings-card')?.innerText || ''");
-  if (!settingsText.includes('设置') || !settingsText.includes('版本与更新') || !settingsText.includes('正在使用内置默认 Key')) {
+  if (!settingsText.includes('设置') || !settingsText.includes('版本与更新') || !settingsText.includes(usingDefaultKey ? '正在使用内置默认 Key' : '未配置高德 Key')) {
     throw new Error(`设置弹窗内容异常: ${settingsText.slice(0, 200)}`);
   }
   if (!settingsText.includes(`v${upd.currentVersion}`)) throw new Error(`设置弹窗未显示当前版本: ${settingsText.slice(0, 200)}`);
@@ -152,37 +166,42 @@ try {
   if (bad.status !== 400 || !bad.body?.error) throw new Error(`非法 Key 未被拒绝: ${JSON.stringify(bad)}`);
   step('非法格式 Key 被校验拒绝');
 
-  // 通过界面填写并保存自己的 Key（使用一个已知可用的 Key 验证保存流程）
-  if (!ownerKey) throw new Error('未能从 main.mjs 读取默认 Key 用于测试');
-  await evaluate(`(() => {
-    const el = document.querySelector('#amap-key-input');
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    set.call(el, '${ownerKey}');
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return true;
-  })()`);
-  await evaluate("document.querySelector('.key-settings-card .key-foot-right .primary').click()");
-  await waitFor("!document.querySelector('.key-settings-card')", 15000, '保存自己的 Key');
-  const cfgOwn = await evaluate("fetch('/api/config').then(r => r.json())");
-  if (!cfgOwn.hasCustomKey || cfgOwn.usingDefaultKey || cfgOwn.keySettingsEnabled !== true) throw new Error(`保存后配置异常: ${JSON.stringify(cfgOwn)}`);
-  if (cfgOwn.emailEnabled !== false) throw new Error(`桌面本地版不应开启邮箱功能: ${JSON.stringify({ emailEnabled: cfgOwn.emailEnabled })}`);
-  const settingsFile = path.join(dataDir, 'data', 'settings.json');
-  if (!fs.existsSync(settingsFile)) throw new Error(`settings.json 未写入本机数据目录: ${settingsFile}`);
-  step(`通过界面保存自己的 Key（掩码 ${cfgOwn.maskedKey}），写入本机 settings.json`);
+  if (ownerKey) {
+    // 通过界面填写并保存自己的 Key（使用一个已知可用的 Key 验证保存流程）
+    await evaluate(`(() => {
+      const el = document.querySelector('#amap-key-input');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(el, '${ownerKey}');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await evaluate("document.querySelector('.key-settings-card .key-foot-right .primary').click()");
+    await waitFor("!document.querySelector('.key-settings-card')", 15000, '保存自己的 Key');
+    const cfgOwn = await evaluate("fetch('/api/config').then(r => r.json())");
+    if (!cfgOwn.hasCustomKey || cfgOwn.usingDefaultKey || cfgOwn.keySettingsEnabled !== true) throw new Error(`保存后配置异常: ${JSON.stringify(cfgOwn)}`);
+    if (cfgOwn.emailEnabled !== false) throw new Error(`桌面本地版不应开启邮箱功能: ${JSON.stringify({ emailEnabled: cfgOwn.emailEnabled })}`);
+    if (!fs.existsSync(settingsFile)) throw new Error(`settings.json 未写入本机数据目录: ${settingsFile}`);
+    step(`通过界面保存自己的 Key（掩码 ${cfgOwn.maskedKey}），写入本机 settings.json`);
 
-  // 健壮性：表单编码（无 JSON Content-Type）的跨站表单请求不能把已保存的 Key 误清除
-  const formPost = await evaluate("fetch('/api/settings/amap', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'key=' }).then(async r => ({ status: r.status, body: await r.json() }))");
-  const afterFormPost = await evaluate("fetch('/api/config').then(r => r.json())");
-  if (formPost.status !== 400 || !afterFormPost.hasCustomKey) throw new Error(`表单 POST 未按预期拒绝: ${JSON.stringify({ formPost, afterFormPost })}`);
-  step('非 JSON 表单请求被拒绝，不会误清除已保存的 Key');
+    // 健壮性：表单编码（无 JSON Content-Type）的跨站表单请求不能把已保存的 Key 误清除
+    const formPost = await evaluate("fetch('/api/settings/amap', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'key=' }).then(async r => ({ status: r.status, body: await r.json() }))");
+    const afterFormPost = await evaluate("fetch('/api/config').then(r => r.json())");
+    if (formPost.status !== 400 || !afterFormPost.hasCustomKey) throw new Error(`表单 POST 未按预期拒绝: ${JSON.stringify({ formPost, afterFormPost })}`);
+    step('非 JSON 表单请求被拒绝，不会误清除已保存的 Key');
 
-  // 刷新：不再出现提醒，也不再显示警告小圆点
-  await send('Page.reload');
-  await waitFor("document.readyState === 'complete' && !!document.querySelector('.settings-btn')", 20000, '刷新（自己的 Key）');
-  await sleep(1500);
-  const cleanState = await evaluate("({ notice: !!document.querySelector('.key-notice-card'), warn: !!document.querySelector('.settings-btn.key-warn'), hasMap: !!document.querySelector('.leaflet-container') })");
-  if (cleanState.notice || cleanState.warn || !cleanState.hasMap) throw new Error(`填写自己的 Key 后仍出现提醒: ${JSON.stringify(cleanState)}`);
-  step('填写自己的 Key 后启动不再弹出提醒（设置按钮警告点消失）');
+    // 刷新：不再出现提醒，也不再显示警告小圆点
+    await send('Page.reload');
+    await waitFor("document.readyState === 'complete' && !!document.querySelector('.settings-btn')", 20000, '刷新（自己的 Key）');
+    await sleep(1500);
+    const cleanState = await evaluate("({ notice: !!document.querySelector('.key-notice-card'), warn: !!document.querySelector('.settings-btn.key-warn'), hasMap: !!document.querySelector('.leaflet-container') })");
+    if (cleanState.notice || cleanState.warn || !cleanState.hasMap) throw new Error(`填写自己的 Key 后仍出现提醒: ${JSON.stringify(cleanState)}`);
+    step('填写自己的 Key 后启动不再弹出提醒（设置按钮警告点消失）');
+  } else {
+    await evaluate("document.querySelector('.settings-card .icon-btn').click()");
+    await waitFor("!document.querySelector('.settings-card')", 5000, '关闭设置');
+    step('未提供测试用 Key，跳过个人 Key 写入与清除');
+  }
+
   await screenshot('desktop-home.png');
 
   // —— 搜索选点：保持当前缩放、弹窗含「查看详情」，点击后才放大；缩放滑杆与去水印 ——
@@ -237,14 +256,14 @@ try {
   if (!zoomViaSlider || Math.abs(afterSliderZoom - 9) > 0.3) throw new Error(`拖动缩放滑杆未生效: z=${afterSliderZoom}`);
   step(`拖动缩放滑杆生效（z=${afterSliderZoom}）`);
 
-  // 配置接口：高德搜索已启用（使用用户的 Key）
+  const provider = ownerKey || initialConfig.hasAmap ? 'amap' : 'photon';
   const cfg = await evaluate("fetch('/api/config').then(r => r.json())");
-  if (cfg.appName !== '漫迹' || cfg.searchProvider !== 'amap' || !cfg.hasAmap) throw new Error(`配置不对: ${JSON.stringify(cfg)}`);
-  step('高德搜索已启用（provider=amap，使用用户自己的 Key）');
+  if (cfg.appName !== '漫迹' || cfg.searchProvider !== provider || cfg.hasAmap !== (provider === 'amap')) throw new Error(`配置不对: ${JSON.stringify(cfg)}`);
+  step('地点搜索使用 ' + provider);
 
   // 搜索
   const search = await evaluate("fetch('/api/search?q=' + encodeURIComponent('西湖')).then(r => r.json())");
-  if (search.provider !== 'amap' || !search.results?.[0]?.name?.includes('西湖')) throw new Error(`搜索异常: ${JSON.stringify(search).slice(0, 200)}`);
+  if (search.provider !== provider || !search.results?.[0]?.name?.includes('西湖')) throw new Error(`搜索异常: ${JSON.stringify(search).slice(0, 200)}`);
   step(`搜索正常: ${search.results[0].name}（${search.results[0].city}）`);
 
   // 注册本地账号（本地版强制关闭邮箱，使用用户名 + 密码）
@@ -460,27 +479,29 @@ try {
   await waitFor("document.querySelectorAll('.fp-pin').length > 0", 10000, '重置登录后足迹加载');
   step('忘记密码：本地版直接重置本机账号密码成功、自动登录（无需邮箱与恢复码）');
 
-  // —— 清除自己的 Key → 回退默认 Key，刷新后不再重复弹出提醒（仅首次提醒） ——
-  await evaluate("document.querySelector('.settings-btn').click()");
-  await waitFor("document.querySelector('.key-settings-card')", 5000, '重新打开 Key 设置');
-  const settingsOwnText = await evaluate("document.querySelector('.key-settings-card')?.innerText || ''");
-  if (!settingsOwnText.includes('已启用你自己的 Key')) throw new Error(`设置弹窗未显示已启用自己的 Key: ${settingsOwnText.slice(0, 150)}`);
-  await evaluate("document.querySelector('.key-settings-card .key-clear').click()");
-  await waitFor("!document.querySelector('.key-settings-card')", 10000, '清除自己的 Key');
-  const cfgFallback = await evaluate("fetch('/api/config').then(r => r.json())");
-  if (!cfgFallback.usingDefaultKey || cfgFallback.hasCustomKey || fs.existsSync(settingsFile)) {
-    throw new Error(`清除后未回退默认 Key: ${JSON.stringify(cfgFallback)}`);
+  if (ownerKey) {
+    // —— 清除自己的 Key → 回退默认 Key，刷新后不再重复弹出提醒（仅首次提醒） ——
+    await evaluate("document.querySelector('.settings-btn').click()");
+    await waitFor("document.querySelector('.key-settings-card')", 5000, '重新打开 Key 设置');
+    const settingsOwnText = await evaluate("document.querySelector('.key-settings-card')?.innerText || ''");
+    if (!settingsOwnText.includes('已启用你自己的 Key')) throw new Error(`设置弹窗未显示已启用自己的 Key: ${settingsOwnText.slice(0, 150)}`);
+    await evaluate("document.querySelector('.key-settings-card .key-clear').click()");
+    await waitFor("!document.querySelector('.key-settings-card')", 10000, '清除自己的 Key');
+    const cfgFallback = await evaluate("fetch('/api/config').then(r => r.json())");
+    if (cfgFallback.usingDefaultKey !== usingDefaultKey || cfgFallback.hasCustomKey || fs.existsSync(settingsFile)) {
+      throw new Error(`清除后未回退默认 Key: ${JSON.stringify(cfgFallback)}`);
+    }
+    await send('Page.reload');
+    await waitFor("document.readyState === 'complete' && !!document.querySelector('.settings-btn')", 15000, '清除后刷新');
+    await sleep(1200);
+    const fallbackState = await evaluate("({ notice: !!document.querySelector('.key-notice-card'), warn: !!document.querySelector('.settings-btn.key-warn') })");
+    if (fallbackState.notice) throw new Error(`回退默认 Key 后不应再次弹出提醒（只提醒一次）: ${JSON.stringify(fallbackState)}`);
+    const prefsFile = path.join(dataDir, 'preferences.json');
+    let prefs = {};
+    try { prefs = JSON.parse(fs.readFileSync(prefsFile, 'utf8')); } catch { /* 断言下面给出明确错误 */ }
+    if (usingDefaultKey && prefs.keyNoticeShown !== true) throw new Error(`首次提醒状态未写入 preferences.json: ${JSON.stringify(prefs)}`);
+    step('清除自己的 Key 后回退内置默认 Key，刷新不再重复弹出提醒（仅首次提醒，记录在 preferences.json）');
   }
-  await send('Page.reload');
-  await waitFor("document.readyState === 'complete' && !!document.querySelector('.settings-btn')", 15000, '清除后刷新');
-  await sleep(1200);
-  const fallbackState = await evaluate("({ notice: !!document.querySelector('.key-notice-card'), warn: !!document.querySelector('.settings-btn.key-warn') })");
-  if (fallbackState.notice) throw new Error(`回退默认 Key 后不应再次弹出提醒（只提醒一次）: ${JSON.stringify(fallbackState)}`);
-  const prefsFile = path.join(dataDir, 'preferences.json');
-  let prefs = {};
-  try { prefs = JSON.parse(fs.readFileSync(prefsFile, 'utf8')); } catch { /* 断言下面给出明确错误 */ }
-  if (prefs.keyNoticeShown !== true) throw new Error(`首次提醒状态未写入 preferences.json: ${JSON.stringify(prefs)}`);
-  step('清除自己的 Key 后回退内置默认 Key，刷新不再重复弹出提醒（仅首次提醒，记录在 preferences.json）');
 
   // —— 关闭窗口二次确认：取消 / 记住选择并最小化到托盘 / 再次关闭不再询问 / 从托盘恢复 / 记住直接退出 ——
   const launchSecondInstance = async () => {

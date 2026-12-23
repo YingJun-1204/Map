@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './cdp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const shots = path.join(root, 'docs', 'screenshots');
+const shots = process.env.MANJI_SHOTS_DIR || path.join(root, 'docs', 'screenshots');
 fs.mkdirSync(shots, { recursive: true });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'manji-route-ui-'));
@@ -72,6 +72,20 @@ try {
   const initial = await browser.eval("({ badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line') })");
   log('初始连线', initial);
   if (initial.badge !== '11' || !initial.line) throw new Error(`初始连线状态异常: ${JSON.stringify(initial)}`);
+  // 聚类中的站点也要计数，避免筛选后残留或重复添加标记。
+  await browser.click('.top-actions .nav-btn');
+  await browser.waitFor("document.querySelectorAll('.tl-card').length === 11", 5000);
+  const visibleCount = `document.querySelectorAll('.fp-pin').length +
+    [...document.querySelectorAll('.cluster-badge')].reduce((n, el) => n + Number(el.textContent), 0)`;
+  for (const [label, count] of [['美食', 1], ['住宿', 0], ['全部类型', 11]]) {
+    await browser.eval(`[...document.querySelectorAll('.f-chip')].find(b => b.textContent.includes('${label}')).click()`);
+    await browser.waitFor(`document.querySelectorAll('.tl-card').length === ${count}
+      && (${visibleCount}) === ${count} && !!document.querySelector('.journey-line') === ${count >= 2}`, 5000);
+  }
+  await browser.click('.top-actions .nav-btn');
+  await browser.waitFor("!document.querySelector('.timeline-panel')", 5000);
+  console.log('✓ 筛选后列表、聚类及连线同步（11 → 1 → 0 → 11）');
+  await browser.eval("window.initialLine = document.querySelector('.journey-line'); true");
 
   // 2. 打开连线设置
   await browser.click('.route-tool .tool-cfg');
@@ -119,6 +133,9 @@ try {
     return { badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line'), selected: list.filter((f) => f.inRoute).map((f) => f.title).sort() };
   })()`);
   log('保存后', saved);
+  if (!await browser.eval("document.querySelector('.journey-line') === window.initialLine")) {
+    throw new Error('更改连线时不应重建折线');
+  }
   if (saved.badge !== '2' || !saved.line || JSON.stringify(saved.selected) !== JSON.stringify(['西湖断桥残雪', '黄山光明顶'])) {
     throw new Error(`批量保存连线异常: ${JSON.stringify(saved)}`);
   }

@@ -37,7 +37,7 @@ let meCircle = null;
 const markers = new Map(); // id → L.Marker
 const markerSig = new Map(); // id → 标记内容签名（照片/类型/坐标），没变就不重建
 const fpById = new Map(); // id → footprint 对象
-let routeSig = '';
+let routePoints = [];
 let appliedSelectedId = props.selectedId ?? null; // 当前已应用到标记上的选中项，避免每次全量遍历
 
 // 高德栅格瓦片（GCJ-02）：标准矢量 / 卫星影像，无需 Key
@@ -87,39 +87,36 @@ function syncMarkers() {
   const previewId = props.tempPin?.footprintId ?? null; // 新建足迹预览期间由预览标记代替原标记，避免重叠
   const nextIds = new Set();
   const toAdd = [];
+  const toRemove = [];
   for (const fp of props.footprints) {
     if (!Number.isFinite(fp.lat) || !Number.isFinite(fp.lng)) continue;
-    if (fp.id === previewId) {
-      const oldPreview = markers.get(fp.id);
-      if (oldPreview) clusterGroup.removeLayer(oldPreview);
-      markers.delete(fp.id);
-      markerSig.delete(fp.id);
-      fpById.delete(fp.id);
-      continue;
-    }
+    if (fp.id === previewId) continue;
     nextIds.add(fp.id);
+    if (fpById.get(fp.id) === fp) continue;
     fpById.set(fp.id, fp);
     const sig = sigOf(fp);
     if (markerSig.get(fp.id) === sig && markers.has(fp.id)) continue;
     const old = markers.get(fp.id);
-    if (old) clusterGroup.removeLayer(old);
+    if (old) toRemove.push(old);
     const marker = L.marker([fp.lat, fp.lng], {
       icon: iconFor(fp),
       riseOnHover: true,
       zIndexOffset: fp.id === props.selectedId ? 1000 : 0,
     });
-    marker.on('click', () => emit('select', fp.id));
+    const id = fp.id;
+    marker.on('click', () => emit('select', id));
     markers.set(fp.id, marker);
     markerSig.set(fp.id, sig);
     toAdd.push(marker);
   }
-  for (const [id, marker] of [...markers]) {
+  for (const [id, marker] of markers) {
     if (nextIds.has(id)) continue;
-    clusterGroup.removeLayer(marker);
+    toRemove.push(marker);
     markers.delete(id);
     markerSig.delete(id);
     fpById.delete(id);
   }
+  if (toRemove.length) clusterGroup.removeLayers(toRemove);
   if (toAdd.length) clusterGroup.addLayers(toAdd);
 }
 
@@ -150,18 +147,29 @@ function updateSelection() {
 
 function renderRoute() {
   if (!map) return;
-  const pts = props.showRoute
-    ? [...props.footprints]
-      .filter((f) => f.inRoute !== false && Number.isFinite(f.lat) && Number.isFinite(f.lng) && f.visitDate)
-      .sort((a, b) => (a.visitDate === b.visitDate ? a.id - b.id : a.visitDate.localeCompare(b.visitDate)))
-      .map((f) => [f.lat, f.lng])
-    : [];
-  const sig = pts.length < 2 ? '' : pts.map((p) => p.join(',')).join(';');
-  if (sig === routeSig) return; // 点集没变，不重绘折线
-  routeSig = sig;
-  if (routeCasing) { map.removeLayer(routeCasing); routeCasing = null; }
-  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
-  if (!sig) return;
+  const pts = [];
+  if (props.showRoute) {
+    // 父组件已按日期、id 倒序排列，逆向遍历即为连线顺序。
+    for (let i = props.footprints.length - 1; i >= 0; i--) {
+      const f = props.footprints[i];
+      if (f.inRoute === false || !f.visitDate || !Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
+      const old = routePoints[pts.length];
+      pts.push(old && old[0] === f.lat && old[1] === f.lng ? old : [f.lat, f.lng]);
+    }
+  }
+  if (pts.length < 2) {
+    routeCasing?.remove();
+    routeLine?.remove();
+    routePoints = [];
+    return;
+  }
+  if (pts.length === routePoints.length && pts.every((p, i) => p === routePoints[i])) return;
+  routePoints = pts;
+  if (routeLine) {
+    routeCasing.setLatLngs(pts).addTo(map);
+    routeLine.setLatLngs(pts).addTo(map);
+    return;
+  }
 
   routeCasing = L.polyline(pts, {
     weight: 7, opacity: 0.7, color: '#ffffff', lineCap: 'round', lineJoin: 'round', className: 'journey-casing', interactive: false,
@@ -401,11 +409,10 @@ onBeforeUnmount(() => {
 
 watch(() => props.mapStyle, (s) => setTiles(s));
 // 足迹数组每次变化都是新数组（新增/更新/删除/筛选都会替换），不必 deep 遍历；syncMarkers 内部再做增量 diff
-watch(() => props.footprints, () => { syncMarkers(); renderRoute(); });
+watch([() => props.footprints, () => props.tempPin?.footprintId ?? null], syncMarkers);
+watch([() => props.footprints, () => props.showRoute], renderRoute);
 watch(() => props.selectedId, updateSelection);
-watch(() => props.showRoute, renderRoute);
 watch(() => props.tempPin, renderTempPin);
-watch(() => props.tempPin?.footprintId ?? null, syncMarkers);
 watch(() => props.flyTarget, (t) => flyToTarget(t));
 
 defineExpose({ locateUser });

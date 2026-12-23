@@ -14,8 +14,8 @@
 - **旅行统计口径**：到访城市 / 到访省份按去重统计；按类型按足迹条数统计，原「城市」分类显示为「城市打卡」，避免混淆。
 - 数据位置：**安装版** `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片 + `data\settings.json` 自己的高德 Key）。
   - 换电脑或备份时，把整个 `%APPDATA%\Manji` 文件夹拷走即可。
-- 本地版与网页版数据互不相通；默认内置了高德 Web 服务 Key，搜索开箱可用。
-- **高德 Key 提醒与设置**：未填写自己的 Key 时，首次启动会弹出一次「正在使用默认高德 Key」提醒——默认 Key 是站长提供的公共额度，使用人数多时可能出现额度不足，地点搜索或地址解析会失败。可点「去填写自己的 Key」粘贴自己免费申请的高德「Web 服务」Key（保存在本机数据目录的 `settings.json`，不会上传）；也可点「暂不设置，继续使用」。之后可随时点右上角齿轮进入「设置」修改，或点「清除，改用默认」回退。Key 保存前服务端会实际调用一次高德接口校验，无效会提示原因。
+- 本地版与网页版数据互不相通；本次发布的开源安装包未内置高德 Key。未配置时使用 Photon 搜索，地图选点需手填地址。需要高德搜索和地址识别时，可在设置中填写自己的高德 Web 服务 Key。
+- **高德 Key 提醒与设置**：仅当发行包内置默认 Key 且未填写自己的 Key 时，首次启动会弹出一次「正在使用默认高德 Key」提醒——默认 Key 是站长提供的公共额度，使用人数多时可能出现额度不足，地点搜索或地址解析会失败。可点「去填写自己的 Key」粘贴自己免费申请的高德「Web 服务」Key（保存在本机数据目录的 `settings.json`，不会上传）；也可点「暂不设置，继续使用」。之后可随时点右上角齿轮进入「设置」修改，或点「清除，改用默认」回退。Key 保存前服务端会实际调用一次高德接口校验，无效会提示原因。
 
 ## 目录说明
 
@@ -31,7 +31,7 @@ desktop/
 │  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
 ├─ server/                 ← 同步生成，勿手改
 ├─ client/                 ← 同步生成，勿手改
-└─ release/                打包产物（Manji-1.0.11-Setup.exe 安装包）
+└─ release/                打包产物（Manji-1.0.12-Setup.exe 安装包）
 ```
 
 ## 开发与打包
@@ -52,12 +52,12 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist
-# 产物：release/Manji-1.0.11-Setup.exe（约 108 MB）
+# 产物：release/Manji-1.0.12-Setup.exe（约 108 MB）
 ```
 
 > 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。
 > 若 `npm install` 后 `node_modules\electron\dist` 不存在，执行：`node node_modules\electron\install.js`（同样需要 `ELECTRON_MIRROR`）。
-> 开源仓库不包含默认高德 Key：本机打包若希望内置默认 Key，请在 `desktop/default-key.txt` 写入自己的高德 Web 服务 Key（已 gitignore，不会提交），或设置环境变量 `DEFAULT_AMAP_KEY`；未提供时用户仍可在设置里填写自己的 Key。
+> 开源仓库不包含默认高德 Key：本机打包若希望内置默认 Key，请在 `desktop/default-key.txt` 写入自己的高德 Web 服务 Key（已 gitignore，不会提交），或在启动时设置环境变量 `DEFAULT_AMAP_KEY`；未提供时用户仍可在设置里填写自己的 Key。
 
 常用脚本：
 
@@ -97,7 +97,7 @@ $env:MANJI_SMOKE_EXE = "release\win-unpacked\漫迹.exe"; $env:MANJI_SMOKE_DATA_
 内置配置与可选覆盖：
 
 - 桌面本地版强制关闭邮箱验证码（`ALLOW_KEY_SETTINGS=1` 时 `emailEnabled=false`），发件授权码只配置在网页服务器 `.env`，不会打包进 exe。
-- 高德 Key：`main.mjs` 中 `DEFAULT_AMAP_KEY` 为默认内置；运行前设置环境变量 `AMAP_KEY` 可覆盖（此时视为用户自己的 Key，不弹默认 Key 提醒）。用户也可在应用内设置自己的 Key：后端仅在 `ALLOW_KEY_SETTINGS=1`（桌面版设置）时开放 `GET/POST /api/settings/amap`，保存到 `DATA_DIR/settings.json`（权限 600）；用户 Key 优先于内置默认 Key，未填写时回退默认并在启动时弹窗提醒额度有限。网页版未设置该环境变量，接口返回 404，行为不变。
+- 高德 Key：`main.mjs` 中 `DEFAULT_AMAP_KEY` 为默认内置；运行前设置环境变量 `AMAP_KEY` 可覆盖（此时视为用户自己的 Key，不弹默认 Key 提醒）。用户也可在应用内设置自己的 Key：后端仅在 `ALLOW_KEY_SETTINGS=1`（桌面版设置）时开放 `GET/POST /api/settings/amap`，保存到 `DATA_DIR/settings.json`（权限 600）；用户 Key 优先于默认 Key，仅使用内置默认 Key 时才会提示额度有限。网页版未设置该环境变量，接口返回 404，行为不变。
 - `MANJI_DATA_DIR`：覆盖数据根目录（自动化测试用）；`MANJI_DEBUG_PORT`：打开 CDP 调试端口；`MANJI_DEVTOOLS=1`：自动打开开发者工具。
 - 打包版前端资源在 `resources/app.asar` 内；SQLite 数据库与照片在 asar 之外的用户目录，升级/重装 exe 不会丢数据。
 

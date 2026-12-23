@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { categoryMeta, formatDate } from '../utils.js';
+import { numberRoute } from '../footprints.js';
 
 const props = defineProps({
   footprints: { type: Array, default: () => [] },
@@ -8,10 +9,9 @@ const props = defineProps({
 });
 const emit = defineEmits(['close', 'save']);
 
-const ordered = computed(() => [...props.footprints].sort((a, b) => (
-  a.visitDate === b.visitDate ? a.id - b.id : String(a.visitDate || '').localeCompare(String(b.visitDate || ''))
-)));
+const ordered = computed(() => props.footprints.slice().reverse());
 const selectedIds = ref(new Set());
+const ranks = computed(() => numberRoute(ordered.value, selectedIds.value));
 
 watch(() => props.footprints, (list) => {
   selectedIds.value = new Set(list.filter((f) => f.inRoute !== false).map((f) => f.id));
@@ -19,10 +19,8 @@ watch(() => props.footprints, (list) => {
 
 function toggle(id) {
   if (props.busy) return;
-  const next = new Set(selectedIds.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  selectedIds.value = next;
+  const ids = selectedIds.value;
+  if (!ids.delete(id)) ids.add(id);
 }
 function selectAll() {
   if (props.busy) return;
@@ -32,18 +30,9 @@ function clearAll() {
   if (props.busy) return;
   selectedIds.value = new Set();
 }
-function orderOf(id) {
-  if (!selectedIds.value.has(id)) return 0;
-  let n = 0;
-  for (const f of ordered.value) {
-    if (selectedIds.value.has(f.id)) n += 1;
-    if (f.id === id) return n;
-  }
-  return 0;
-}
 function submit() {
   if (props.busy) return;
-  emit('save', ordered.value.filter((f) => selectedIds.value.has(f.id)).map((f) => f.id));
+  emit('save', [...ranks.value.keys()]);
 }
 </script>
 
@@ -91,7 +80,7 @@ function submit() {
             <span class="route-check" aria-hidden="true">
               <svg v-if="selectedIds.has(fp.id)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
             </span>
-            <span class="route-order" aria-hidden="true">{{ orderOf(fp.id) || '·' }}</span>
+            <span class="route-order" aria-hidden="true">{{ ranks.get(fp.id) || '·' }}</span>
             <span class="route-thumb" :style="{ background: fp.photos?.[0]?.thumbUrl ? undefined : categoryMeta(fp.category).color + '1f' }">
               <img v-if="fp.photos?.[0]" :src="fp.photos[0].thumbUrl || fp.photos[0].url" alt="" loading="lazy" />
               <span v-else>{{ categoryMeta(fp.category).emoji }}</span>
