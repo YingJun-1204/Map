@@ -1,4 +1,5 @@
 <script setup>
+import { vOriginal } from '../photos.js';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const props = defineProps({
@@ -33,7 +34,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <button type="button" class="lb-close" title="关闭 (Esc)" @click="emit('close')">✕</button>
       <button v-if="photos.length > 1" type="button" class="lb-nav prev" title="上一张" @click="prev">‹</button>
       <figure class="lb-figure" @mousedown.stop>
-        <img :src="current.url" :alt="current.name || title" />
+        <img v-original="current.url" :alt="current.name || title" />
         <figcaption>
           <span class="lb-title">{{ title }}</span>
           <span class="lb-count">{{ idx + 1 }} / {{ photos.length }}</span>

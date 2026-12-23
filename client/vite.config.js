@@ -2,7 +2,16 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), {
+    name: 'preload-map',
+    // 与应用入口并行下载底图引擎，导航和搜索不必等其执行。
+    transformIndexHtml(_html, { bundle }) {
+      if (!bundle) return;
+      return Object.values(bundle)
+        .filter(chunk => chunk.type === 'chunk' && ['leaflet', 'MapView'].includes(chunk.name))
+        .map(chunk => ({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: '/' + chunk.fileName } }));
+    },
+  }],
   server: {
     port: 5173,
     host: '127.0.0.1',
@@ -18,7 +27,7 @@ export default defineConfig({
       output: {
         // 把不常变动的第三方库单独拆包：业务代码更新后，用户浏览器里的 Vue / Leaflet 缓存依然有效
         manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
+          if (id.endsWith('.css') || !id.includes('node_modules')) return undefined;
           if (id.includes('leaflet')) return 'leaflet';
           if (id.includes('/vue/') || id.includes('@vue/')) return 'vue';
           return 'vendor';

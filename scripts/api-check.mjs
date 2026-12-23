@@ -183,15 +183,26 @@ check('未登录访问返回 401', await (async () => { const c = cookie; cookie
 check('网页版不提供本机重置接口', (await call('/api/auth/local-reset-password', { method: 'POST', json: { username: emailA, newPassword: 'x123456' } })).status === 404);
 check('恢复码接口已移除', (await call('/api/account/recovery-code', { method: 'POST', json: {} })).status === 404);
 
+// 增加合法 JPEG 注释段，让测试样本跨过 SDK 的 1 MiB 分块阈值，不改变图像像素。
+function largeJpeg(source) {
+  const comment = Buffer.alloc(65536, 0x20);
+  comment.set([0xff, 0xfe, 0xff, 0xfe]); // COM，长度字段含自身的两个字节
+  const count = Math.ceil((9.5 * 1024 * 1024 - source.length) / comment.length);
+  return Buffer.concat([source.subarray(0, 2), ...Array(count).fill(comment), source.subarray(2)]);
+}
+
 // 3. 创建带原图 + 缩略图的足迹
+const firstPhoto = cosMode ? largeJpeg(photo) : photo;
 const before = uploadCount();
-const created = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields }, { photos: [photo], thumbs: [thumb] }) });
+const created = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields }, { photos: [firstPhoto], thumbs: [thumb] }) });
 const fp = created.data.footprint;
 check('创建足迹（1 原图 + 1 缩略图）', created.status === 201 && fp?.photos?.length === 1);
+if (cosMode) check(`COS 大图上传（${firstPhoto.length} 字节）及配额计数`, created.status === 201 &&
+  created.data.storage?.usedBytes === firstPhoto.length + thumb.length);
 check('返回独立 thumbUrl', fp?.photos?.[0]?.thumbUrl && fp.photos[0].thumbUrl !== fp.photos[0].url);
 const originals = [fp.photos[0].url, fp.photos[0].thumbUrl];
 for (const [i, url] of originals.entries()) {
-  const expected = i ? thumb : photo;
+  const expected = i ? thumb : firstPhoto;
   const res = await fetch(BASE + url, { headers: { Cookie: userACookie1 } });
   check('本人可读取原始字节且禁止共享缓存', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' &&
     res.headers.get('cache-control').includes('no-store') && Buffer.from(await res.arrayBuffer()).equals(expected));

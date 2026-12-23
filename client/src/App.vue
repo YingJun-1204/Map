@@ -1,22 +1,47 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
-import BookMenu from './components/BookMenu.vue';
-import MapView from './components/MapView.vue';
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import SearchBar from './components/SearchBar.vue';
-import FootprintPanel from './components/FootprintPanel.vue';
-import FootprintForm from './components/FootprintForm.vue';
-import TimelineDrawer from './components/TimelineDrawer.vue';
-import StatsModal from './components/StatsModal.vue';
-import AuthModal from './components/AuthModal.vue';
-import AccountSecurityModal from './components/AccountSecurityModal.vue';
-import LightboxView from './components/LightboxView.vue';
-import KeyNoticeModal from './components/KeyNoticeModal.vue';
-import SettingsModal from './components/SettingsModal.vue';
-import RouteModal from './components/RouteModal.vue';
+import { setPhotoOwner, forgetPhotos } from './photos.js';
 import { api } from './api.js';
 import { applyRouteSelection, newestFirst, upsertSorted } from './footprints.js';
 import { saveDemoFootprint, releaseDemoPhotos } from './demo.js';
 import { guessCategory, formatBytes, categoryLabel } from './utils.js';
+
+// 在地图引擎下载期间即可使用导航、搜索和登录。非首屏组件按需加载。
+function lazyView(loader) {
+  return defineAsyncComponent({
+    loader,
+    onError(_err, retry, fail, attempts) {
+      if (attempts === 1) setTimeout(retry, 450);
+      else fail();
+    },
+    errorComponent: { render: () => h('button', { class: 'btn primary chunk-reload', onClick: reload }, '加载失败，点击刷新') },
+  });
+}
+
+const loadAuthModal = () => import('./components/AuthModal.vue');
+const loadFootprintForm = () => import('./components/FootprintForm.vue');
+const MapView = lazyView(() => import('./components/MapView.vue'));
+const BookMenu = lazyView(() => import('./components/BookMenu.vue'));
+const FootprintForm = lazyView(loadFootprintForm);
+const StatsModal = lazyView(() => import('./components/StatsModal.vue'));
+const AuthModal = lazyView(loadAuthModal);
+const AccountSecurityModal = lazyView(() => import('./components/AccountSecurityModal.vue'));
+const LightboxView = lazyView(() => import('./components/LightboxView.vue'));
+const KeyNoticeModal = lazyView(() => import('./components/KeyNoticeModal.vue'));
+const SettingsModal = lazyView(() => import('./components/SettingsModal.vue'));
+const RouteModal = lazyView(() => import('./components/RouteModal.vue'));
+const TimelineDrawer = lazyView(() => import('./components/TimelineDrawer.vue'));
+const FootprintPanel = lazyView(() => import('./components/FootprintPanel.vue'));
+
+let idleTask;
+function warmNextView() {
+  if (idleTask != null || navigator.connection?.saveData || !window.requestIdleCallback) return;
+  idleTask = window.requestIdleCallback(() => {
+    const load = user.value || desktop ? loadFootprintForm : loadAuthModal;
+    load().catch(() => {}); // 预取失败不影响页面，点击后重试。
+  });
+}
 
 /* ------------------------------ state ------------------------------ */
 
@@ -40,6 +65,7 @@ async function switchBook(id) {
 }
 const isDemo = computed(() => user.value?.demo === true);
 const booting = ref(true);
+const startup = Promise.all([desktop ? null : api.me().catch(() => null), api.config().catch(() => null)]);
 const config = ref({
   searchProvider: 'photon',
   hasAmap: false,
@@ -93,12 +119,64 @@ const toasts = ref([]);
 let toastSeq = 0;
 // 会话代次：登录/登出时递增，用于丢弃过期的异步响应（例如登录途中退出、切换账号）
 let sessionEpoch = 0;
+const sessionChannel = !desktop && window.BroadcastChannel ? new BroadcastChannel('manji-session') : null;
+watch(() => user.value?.id, (id) => {
+  const owner = !desktop && !isDemo.value ? id : null;
+  setPhotoOwner(owner, expireSession);
+  if (id == null) {
+    ui.lightbox = null;
+    ui.form = null;
+    ui.security = ui.timeline = ui.route = ui.stats = false;
+    menuOpen.value = false;
+  }
+}, { flush: 'sync' });
+
+function expireSession() {
+  if (!user.value || isDemo.value || desktop) return;
+  sessionEpoch++;
+  mapClickSeq++;
+  user.value = null;
+  footprints.value = [];
+  storage.value = selectedId.value = tempPin.value = null;
+  addMode.value = false;
+  clearFilters();
+}
+if (sessionChannel) {
+  sessionChannel.onmessage = ({ data }) => {
+    if (data?.type === 'session') {
+      if (booting.value && !user.value) sessionEpoch++;
+      return expireSession();
+    }
+    if (!user.value || isDemo.value) return;
+    if (data?.type === 'removed' && data.owner === user.value.id) {
+      forgetPhotos(data.photos);
+      ui.lightbox = null;
+      void loadFootprints();
+      void loadStorage();
+    }
+  };
+}
+
+function invalidatePhotos(photos) {
+  if (!photos?.length || isDemo.value || desktop) return;
+  forgetPhotos(photos);
+  sessionChannel?.postMessage({
+    type: 'removed', owner: user.value.id,
+    photos: photos.map(({ url, thumbUrl }) => ({ url, thumbUrl })),
+  });
+}
 // 地图选点序号：连续点地图时只保留最后一次触发的表单
 let mapClickSeq = 0;
 
 /* ---------------------------- computed ---------------------------- */
 
 const selected = computed(() => footprints.value.find((f) => f.id === selectedId.value) || null);
+
+// 首次打开后保留抽屉组件，让关闭动画仍能完整播放。
+const timelineOpened = ref(false);
+const detailOpened = ref(false);
+watch(() => ui.timeline, open => { if (open) timelineOpened.value = true; });
+watch(selectedId, id => { if (id != null) detailOpened.value = true; });
 
 const years = computed(() => {
   const set = new Set();
@@ -361,11 +439,7 @@ async function loadFootprints() {
   } catch (e) {
     if (epoch !== sessionEpoch) return;
     if (e.status === 401) {
-      sessionEpoch += 1;
-      user.value = null;
-      footprints.value = [];
-      storage.value = null;
-      selectedId.value = null;
+      expireSession();
     } else {
       toast(e.message || '加载足迹失败', 'error');
     }
@@ -385,11 +459,7 @@ async function loadStorage() {
   } catch (e) {
     if (epoch !== sessionEpoch) return;
     if (e.status === 401) {
-      sessionEpoch += 1;
-      user.value = null;
-      footprints.value = [];
-      storage.value = null;
-      selectedId.value = null;
+      expireSession();
     }
     // 容量查询失败不打扰用户，也不阻塞足迹列表
   }
@@ -447,10 +517,12 @@ async function submitAuth({ mode, identifier, email, code, password, newPassword
       toast('正在体验漫迹，刷新或退出后将清空修改');
       return;
     }
+    sessionChannel?.postMessage({ type: 'session' });
     if (mode === 'register') toast(`注册成功，欢迎 ${res.user.username}`, 'success');
     else if (mode === 'reset') toast('密码已重置，已为你自动登录', 'success');
     else toast(`欢迎回来，${res.user.username}`, 'success');
-    await Promise.all([loadFootprints(), loadStorage()]);
+    void loadStorage();
+    await loadFootprints();
   } catch (e) {
     authError.value = e.message || '操作失败，请稍后再试';
     if (!ui.auth) toast(authError.value, 'error');
@@ -483,7 +555,7 @@ function onSecurityNotify(payload) {
 }
 
 function onUserUpdated(nextUser) {
-  if (nextUser) user.value = { ...(user.value || {}), ...nextUser };
+  if (user.value && nextUser) user.value = { ...user.value, ...nextUser };
 }
 
 async function logout() {
@@ -493,6 +565,7 @@ async function logout() {
     footprints.value.forEach((fp) => releaseDemoPhotos(fp.photos));
   } else {
     try { await api.logout(); } catch { /* ignore */ }
+    sessionChannel?.postMessage({ type: 'session' });
   }
   sessionEpoch += 1;
   mapClickSeq += 1;
@@ -673,6 +746,10 @@ async function submitForm(payload) {
   try {
     const { footprint, storage: st } = await saveFootprint(payload);
     if (epoch !== sessionEpoch) return;
+    if (payload.mode === 'edit' && payload.removePhotoIds.length) {
+      const old = footprints.value.find(fp => fp.id === footprint.id);
+      invalidatePhotos(old?.photos.filter(p => payload.removePhotoIds.includes(p.id)));
+    }
     upsertFootprint(footprint);
     if (st) storage.value = st;
     if (payload.mode === 'edit') {
@@ -699,12 +776,9 @@ async function submitForm(payload) {
       flyTarget.value = { lng: footprint.lng, lat: footprint.lat, keepZoom: true, padLeft: 0, padRight: 0, padBottom: 0, ts: Date.now() };
     }
   } catch (e) {
+    if (epoch !== sessionEpoch) return;
     if (e.status === 401) {
-      sessionEpoch += 1;
-      user.value = null;
-      footprints.value = [];
-      storage.value = null;
-      selectedId.value = null;
+      expireSession();
       ui.form = null;
       openAuth('login');
     } else {
@@ -719,10 +793,13 @@ async function submitForm(payload) {
 async function deleteSelected() {
   const fp = selected.value;
   if (!fp) return;
+  const epoch = sessionEpoch;
   try {
     if (isDemo.value) releaseDemoPhotos(fp.photos);
     else {
       const res = await api.deleteFootprint(fp.id);
+      if (epoch !== sessionEpoch) return;
+      invalidatePhotos(fp.photos);
       if (res.storage) storage.value = res.storage;
     }
     footprints.value = footprints.value.filter((f) => f.id !== fp.id);
@@ -730,6 +807,8 @@ async function deleteSelected() {
     ui.lightbox = null;
     toast('已删除这条足迹');
   } catch (e) {
+    if (epoch !== sessionEpoch) return;
+    if (e.status === 401) return expireSession();
     toast(e.message || '删除失败', 'error');
   }
 }
@@ -774,7 +853,7 @@ function toggleMapStyle() {
 
 function onLocate() {
   menuOpen.value = false;
-  const p = mapRef.value?.locateUser();
+  const p = mapRef.value?.locateUser?.();
   if (!p) return;
   p.then(() => toast('已定位到当前位置', 'success')).catch((e) => toast(e.message || '定位失败', 'error'));
 }
@@ -800,15 +879,19 @@ function closeRouteManager() {
 
 async function saveRouteSelection(ids) {
   if (routeBusy.value) return;
+  const epoch = sessionEpoch;
   routeBusy.value = true;
   try {
     const res = isDemo.value ? { footprintIds: ids } : await api.saveRoute(ids);
+    if (epoch !== sessionEpoch) return;
     const selected = new Set(res.footprintIds || ids);
     footprints.value = applyRouteSelection(footprints.value, selected);
     ui.route = false;
     const n = selected.size;
     toast(n < 2 ? '已保存连线设置，至少选择 2 站才会显示连线' : `已保存旅行连线（${n} 站）`, 'success');
   } catch (err) {
+    if (epoch !== sessionEpoch) return;
+    if (err.status === 401) return expireSession();
     toast(err.message || '保存连线失败，请稍后再试', 'error');
   } finally {
     routeBusy.value = false;
@@ -819,12 +902,16 @@ async function toggleSelectedRoute() {
   const fp = selected.value;
   if (!fp || routeItemBusy.value != null) return;
   const next = fp.inRoute === false;
+  const epoch = sessionEpoch;
   routeItemBusy.value = fp.id;
   try {
     const res = isDemo.value ? { footprint: { ...fp, inRoute: next } } : await api.setFootprintRoute(fp.id, next);
+    if (epoch !== sessionEpoch) return;
     upsertFootprint(res.footprint);
     toast(next ? '已加入旅行连线' : '已移出旅行连线', 'success');
   } catch (err) {
+    if (epoch !== sessionEpoch) return;
+    if (err.status === 401) return expireSession();
     toast(err.message || '操作失败，请稍后再试', 'error');
   } finally {
     routeItemBusy.value = null;
@@ -884,17 +971,30 @@ watch(showRoute, (v) => localStorage.setItem('shj-route', v ? '1' : '0'));
 
 /* ------------------------------ lifecycle ------------------------------ */
 
+// 从浏览器前进/后退缓存恢复时，其他标签页可能已经换号。
+function restorePage(event) {
+  if (event.persisted && user.value && !isDemo.value && !desktop) {
+    expireSession();
+    reload();
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('pageshow', restorePage);
   window.addEventListener('keydown', onKey);
   initUpdates();
   initClosePrompt();
-  const [meRes, cfg] = await Promise.all([desktop ? null : api.me().catch(() => null), api.config().catch(() => null)]);
+  const epoch = sessionEpoch;
+  const [meRes, cfg] = await startup;
   if (desktop && cfg?.localBooks?.current) {
     user.value = cfg.localBooks.current;
     api.useBook(user.value.id);
-  } else if (meRes?.user) user.value = meRes.user;
+  } else if (epoch === sessionEpoch && meRes?.user) user.value = meRes.user;
   if (cfg) config.value = { ...config.value, ...cfg };
-  if (user.value) await Promise.all([loadFootprints(), loadStorage()]);
+  if (user.value) {
+    void loadStorage();
+    await loadFootprints();
+  }
   booting.value = false;
   // 本地版未填写自己的高德 Key：只在第一次启动时提醒一次（之后记在 preferences.json）
   if (config.value.keySettingsEnabled && config.value.usingDefaultKey) {
@@ -910,7 +1010,13 @@ onMounted(async () => {
   }
 });
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+onBeforeUnmount(() => {
+  window.removeEventListener('pageshow', restorePage);
+  window.removeEventListener('keydown', onKey);
+  if (idleTask != null) window.cancelIdleCallback(idleTask);
+  sessionChannel?.close();
+  setPhotoOwner(null);
+});
 </script>
 
 <template>
@@ -924,6 +1030,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       :add-mode="addMode"
       :temp-pin="tempPin"
       :fly-target="flyTarget"
+      @map-ready="warmNextView"
       @select="selectFromMap"
       @map-click="onMapClick"
       @temp-confirm="onTempConfirm"
@@ -1053,7 +1160,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
     <!-- 右下角：定位 + 添加 -->
     <div class="fab-wrap">
-      <button type="button" class="round-btn" title="定位到我" @click="onLocate">
+      <button type="button" class="round-btn" :disabled="!mapRef" title="定位到我" @click="onLocate">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
       </button>
       <button type="button" class="fab" :class="{ active: addMode }" :title="addMode ? '取消添加 (Esc)' : '添加足迹'" @click="toggleAddMode">
@@ -1094,6 +1201,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
     <!-- 面板与弹窗 -->
     <TimelineDrawer
+      v-if="timelineOpened"
       :open="ui.timeline && !!user"
       :footprints="filteredFootprints"
       :selected-id="selectedId"
@@ -1107,6 +1215,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     />
 
     <FootprintPanel
+      v-if="detailOpened"
       :footprint="selected"
       :route-busy="routeItemBusy != null && routeItemBusy === selected?.id"
       @close="selectedId = null"

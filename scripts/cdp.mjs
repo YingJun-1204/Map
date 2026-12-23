@@ -84,6 +84,7 @@ export async function launchBrowser({ width = 1440, height = 900, port = 9333 } 
 
   const api = {
     send,
+    on(method, fn) { listeners.set(method, [...(listeners.get(method) || []), fn]); },
     sleep,
     errors,
     async setViewport(w, h, mobile = false) {

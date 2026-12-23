@@ -1,4 +1,5 @@
 <script setup>
+import { previewUrl, vThumbnail } from '../photos.js';
 import { computed, ref, watch } from 'vue';
 import { categoryMeta, formatDate } from '../utils.js';
 import { numberRoute } from '../footprints.js';
@@ -81,8 +82,8 @@ function submit() {
               <svg v-if="selectedIds.has(fp.id)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
             </span>
             <span class="route-order" aria-hidden="true">{{ ranks.get(fp.id) || '·' }}</span>
-            <span class="route-thumb" :style="{ background: fp.photos?.[0]?.thumbUrl ? undefined : categoryMeta(fp.category).color + '1f' }">
-              <img v-if="fp.photos?.[0]" :src="fp.photos[0].thumbUrl || fp.photos[0].url" alt="" loading="lazy" />
+            <span class="route-thumb" :style="{ background: previewUrl(fp.photos?.[0]) ? undefined : categoryMeta(fp.category).color + '1f' }">
+              <img v-if="previewUrl(fp.photos?.[0])" v-thumbnail="previewUrl(fp.photos[0])" alt="" loading="lazy" />
               <span v-else>{{ categoryMeta(fp.category).emoji }}</span>
             </span>
             <span class="route-info">

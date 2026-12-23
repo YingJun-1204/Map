@@ -1,4 +1,5 @@
 <script setup>
+import { previewUrl, vOriginal, vThumbnail } from '../photos.js';
 import { computed, ref, watch } from 'vue';
 import { categoryMeta, formatDate, locationLine } from '../utils.js';
 
@@ -19,10 +20,10 @@ watch(() => props.footprint?.id, () => { confirming.value = false; });
 </script>
 
 <template>
-  <transition name="slide-right">
+  <transition name="slide-right" appear>
     <aside v-if="footprint" class="panel detail-panel" :aria-label="footprint.title">
       <div class="detail-hero" :class="{ 'no-photo': !cover }">
-        <img v-if="cover" :src="cover" :alt="footprint.title" title="查看大图" decoding="async" @click="emit('photo', 0)" />
+        <img v-if="cover" v-original="cover" :alt="footprint.title" title="查看大图" decoding="async" @click="emit('photo', 0)" />
         <div v-else class="detail-hero-fallback" :style="{ background: meta.color }"><span>{{ meta.emoji }}</span></div>
         <div class="detail-hero-shade"></div>
         <button type="button" class="icon-btn detail-close" title="关闭" @click="emit('close')">
@@ -80,7 +81,8 @@ watch(() => props.footprint?.id, () => { confirming.value = false; });
             :title="p.name || '查看大图'"
             @click="emit('photo', i)"
           >
-            <img :src="p.thumbUrl || p.url" :alt="p.name || footprint.title" loading="lazy" decoding="async" />
+            <img v-if="previewUrl(p)" v-thumbnail="previewUrl(p)" :alt="p.name || footprint.title" loading="lazy" decoding="async" />
+            <span v-else>查看原图</span>
           </button>
         </div>
 
