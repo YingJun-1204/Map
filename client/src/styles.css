@@ -1301,6 +1301,7 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
   background: var(--surface);
 }
 .field textarea { resize: vertical; min-height: 96px; line-height: 1.7; }
+.user-menu.books-menu { width: 292px; padding: 16px; }
 .book-switch { margin-top: 12px; }
 .book-switch select { cursor: pointer; }
 .email-row { display: flex; align-items: stretch; gap: 6px; }

@@ -16,6 +16,7 @@ import {
   checkEmailSendLimit, createEmailCode, deleteEmailCode, normalizeEmail,
   sendVerificationEmail, verifyEmailCode,
 } from './email.js';
+import { servePhoto, stagePhotos, commitPhotos, finishPhotos, retirePhotos, drainCleanup } from './photos.js';
 import { uploadPhotos, UPLOAD_FIELDS } from './upload.js';
 import { reverseGeocode, searchPlaces, searchProvider, verifyAmapKey } from './search.js';
 import { createRateLimiter, createTtlCache } from './guard.js';
@@ -55,8 +56,13 @@ if (local) {
 }
 app.use(compression());
 app.use(express.json({ limit: '256kb' }));
-if (local) app.post('/api/local/book', local.switchBook);
-else app.use(web);
+if (local) {
+  app.use('/api/local', local.requireBook);
+  app.post('/api/local/book', local.switchBook);
+  app.post('/api/local/books', local.create);
+  app.patch('/api/local/books/:id', local.rename);
+  app.delete('/api/local/books/:id', (req, res, next) => local.remove(req, res).catch(next));
+} else app.use(web);
 
 const CATEGORIES = ['城市', '自然', '人文', '美食', '住宿', '其他'];
 const MAX_NOTES = 5000;
@@ -97,14 +103,6 @@ const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next
 function removeUploadedFiles(files) {
   for (const file of files || []) {
     if (file?.path) fs.promises.unlink(file.path).catch(() => {});
-  }
-}
-
-function removePhotoFiles(photoRows) {
-  for (const p of photoRows || []) {
-    for (const name of [p.filename, p.thumb_filename]) {
-      if (name) fs.promises.unlink(path.join(config.uploadsDir, name)).catch(() => {});
-    }
   }
 }
 
@@ -188,8 +186,8 @@ function serializeFootprint(row, photoRows = []) {
     inRoute: row.in_route !== 0,
     photos: photoRows.map((p) => ({
       id: p.id,
-      url: `/uploads/${p.filename}`,
-      thumbUrl: `/uploads/${p.thumb_filename || p.filename}`,
+      url: `/api/photos/${p.filename}`,
+      thumbUrl: `/api/photos/${p.thumb_filename || p.filename}`,
       name: p.original_name || '',
     })),
     createdAt: row.created_at,
@@ -552,13 +550,15 @@ app.get('/api/footprints', requireOwner, (req, res) => {
   res.json({ footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
 });
 
-app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
-  let files = { photos: [], thumbs: [] };
+app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
+  const files = pickFiles(req);
+  const incoming = [...files.photos, ...files.thumbs];
   let committed = false;
   try {
-    files = pickFiles(req);
     const data = validateFootprintBody(req.body);
     const addBytes = uploadedBytes(files);
+    assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
+    await stagePhotos(incoming);
     const ts = nowIso();
     let id;
     db.exec('BEGIN IMMEDIATE');
@@ -571,6 +571,7 @@ app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (r
       ).run(req.user.id, data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
       id = Number(info.lastInsertRowid);
       insertPhotos(id, 0, files, ts);
+      commitPhotos(incoming);
       db.exec('COMMIT');
       committed = true;
     } catch (err) {
@@ -578,17 +579,16 @@ app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (r
       throw err;
     }
     res.status(201).json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
-  } catch (err) {
-    if (!committed) removeUploadedFiles([...files.photos, ...files.thumbs]);
-    next(err);
+  } finally {
+    await finishPhotos(incoming, committed);
   }
-});
+}));
 
-app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
-  let files = { photos: [], thumbs: [] };
+app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
+  const files = pickFiles(req);
+  const incoming = [...files.photos, ...files.thumbs];
   let committed = false;
   try {
-    files = pickFiles(req);
     const id = Number(req.params.id);
     const existing = Number.isFinite(id) ? db.prepare('SELECT * FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
     if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
@@ -615,12 +615,20 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
       throw httpError(400, `一条足迹最多保留 ${MAX_PHOTO_TOTAL} 张照片，请先移除部分已有照片`);
     }
 
-    const ts = nowIso();
     const addBytes = uploadedBytes(files);
     // 本次编辑会删掉的旧照片所占空间，可以从配额中扣回
     const freedBytes = toDelete.reduce((sum, p) => sum + (p.size_bytes || 0) + (p.thumb_size_bytes || 0), 0);
+    assertQuota(Math.max(0, storageUsage(req.user.id).usedBytes - freedBytes), addBytes);
+    await stagePhotos(incoming);
+    const ts = nowIso();
     db.exec('BEGIN IMMEDIATE');
     try {
+      // 上传期间另一请求可能已编辑或删除该足迹，不能按旧快照重复扣减配额。
+      const fresh = db.prepare('SELECT updated_at FROM footprints WHERE id=? AND user_id=?').get(id, req.user.id);
+      if (!fresh || fresh.updated_at !== existing.updated_at ||
+          photosOfFootprint(id).map(p => p.id).join() !== currentPhotos.map(p => p.id).join()) {
+        throw httpError(409, '足迹已变更，请刷新后重试');
+      }
       const currentUsed = storageUsage(req.user.id).usedBytes;
       assertQuota(Math.max(0, currentUsed - freedBytes), addBytes);
       db.prepare(
@@ -629,11 +637,13 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
       ).run(data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, id, req.user.id);
 
       if (toDelete.length) {
+        retirePhotos(toDelete);
         db.prepare(`DELETE FROM photos WHERE id IN (${toDelete.map(() => '?').join(',')})`).run(...toDelete.map((p) => p.id));
       }
       const remaining = photosOfFootprint(id);
       const nextOrder = remaining.reduce((max, p) => Math.max(max, p.sort_order), -1) + 1;
       insertPhotos(id, nextOrder, files, ts);
+      commitPhotos(incoming);
       db.exec('COMMIT');
       committed = true;
     } catch (err) {
@@ -641,13 +651,12 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
       throw err;
     }
 
-    removePhotoFiles(toDelete);
+    if (toDelete.length) await drainCleanup();
     res.json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
-  } catch (err) {
-    if (!committed) removeUploadedFiles([...files.photos, ...files.thumbs]);
-    next(err);
+  } finally {
+    await finishPhotos(incoming, committed);
   }
-});
+}));
 
 // 单条足迹：加入 / 移出旅行连线
 app.patch('/api/footprints/:id/route', requireOwner, (req, res, next) => {
@@ -701,19 +710,22 @@ app.put('/api/route', requireOwner, (req, res, next) => {
   }
 });
 
-app.delete('/api/footprints/:id', requireOwner, (req, res, next) => {
+app.delete('/api/footprints/:id', requireOwner, asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  db.exec('BEGIN IMMEDIATE');
   try {
-    const id = Number(req.params.id);
-    const existing = Number.isFinite(id) ? db.prepare('SELECT id FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
-    if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
     const photos = photosOfFootprint(id);
-    db.prepare('DELETE FROM footprints WHERE id = ? AND user_id = ?').run(id, req.user.id);
-    removePhotoFiles(photos);
-    res.json({ ok: true, storage: storagePayload(req.user.id) });
+    const result = db.prepare('DELETE FROM footprints WHERE id = ? AND user_id = ?').run(id, req.user.id);
+    if (!result.changes) throw httpError(404, '这条足迹不存在或已被删除');
+    retirePhotos(photos);
+    db.exec('COMMIT');
   } catch (err) {
-    next(err);
+    db.exec('ROLLBACK');
+    throw err;
   }
-});
+  await drainCleanup();
+  res.json({ ok: true, storage: storagePayload(req.user.id) });
+}));
 
 /* ------------------------------------------------------------------ */
 /* place search proxy                                                  */
@@ -763,13 +775,15 @@ if (!local) {
   }));
 }
 
-// 上传文件名为随机串，内容不会被覆盖 → 可以放心长缓存
-app.use('/uploads', express.static(config.uploadsDir, {
-  maxAge: '30d',
-  immutable: true,
-  index: false,
-}));
-app.use('/uploads', (req, res) => res.status(404).json({ error: '文件不存在' }));
+// 老客户端的 /uploads 路径同样检查归属，不再静态暴露上传目录。
+for (const prefix of ['/api/photos', '/uploads']) {
+  app.use(prefix, (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  }, requireOwner);
+  app.get(prefix + '/:name', asyncRoute(servePhoto));
+  app.use(prefix, (req, res) => res.status(404).json({ error: '文件不存在' }));
+}
 
 const distIndex = path.join(config.clientDist, 'index.html');
 if (fs.existsSync(distIndex)) {
@@ -825,6 +839,7 @@ app.use((err, req, res, next) => {
 
 app.listen(config.port, config.host, () => {
   console.log(`漫迹服务已启动: http://localhost:${config.port}`);
+  console.log('照片存储:', config.storageMode);
   console.log(`地点搜索数据源: ${searchProvider() === 'amap' ? '高德 Web 服务' : 'Photon（未配置 AMAP_KEY，使用免 Key 回退）'}`);
   console.log(`邮箱验证码: ${config.emailEnabled ? '已开启（SMTP）' : (config.emailTestSink ? '测试写入模式' : '未开启（本地足迹册 / 网页版未配置 SMTP）')}`);
 });

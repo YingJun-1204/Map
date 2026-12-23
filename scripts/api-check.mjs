@@ -24,6 +24,21 @@ function check(name, cond, extra = '') {
   if (cond) console.log(`✓ ${name}`);
   else { failed += 1; console.log(`✗ ${name} ${extra}`); }
 }
+const cosMode = process.env.PHOTO_STORAGE === 'cos';
+if (cosMode && !process.env.COS_PREFIX?.startsWith('manji-test/')) throw new Error('仅允许独立的 COS 测试前缀');
+const store = cosMode ? (await import('../server/src/storage.js')).createStorage('cos') : null;
+async function removed(urls) {
+  for (const url of urls) {
+    const name = path.basename(url);
+    if (!store) {
+      if (fs.existsSync(path.join(uploadsDir, name))) return false;
+    } else {
+      try { (await store.read(name)).stream.destroy(); return false; }
+      catch (e) { if (e.status !== 404) throw e; }
+    }
+  }
+  return true;
+}
 const uploadCount = () => fs.readdirSync(uploadsDir).length;
 
 /** 从测试发信落盘文件中读取某个邮箱最近一条指定用途验证码 */
@@ -84,7 +99,7 @@ check('健康检查', health.ok === true);
   const ctype = js.headers.get('content-type') || '';
   check('JS 内容类型正确', ctype.includes('javascript'));
 }
-check('缺失上传文件返回 404 JSON', (await call('/uploads/not-exist.jpg')).status === 404);
+check('旧图片地址也要求登录', (await call('/uploads/not-exist.jpg')).status === 401);
 {
   const cfg = await call('/api/config');
   check('config 暴露邮箱功能开关', cfg.status === 200 && cfg.data.emailEnabled === true);
@@ -174,8 +189,19 @@ const created = await call('/api/footprints', { method: 'POST', body: fpForm({ .
 const fp = created.data.footprint;
 check('创建足迹（1 原图 + 1 缩略图）', created.status === 201 && fp?.photos?.length === 1);
 check('返回独立 thumbUrl', fp?.photos?.[0]?.thumbUrl && fp.photos[0].thumbUrl !== fp.photos[0].url);
-check('缩略图文件已落盘', fs.existsSync(path.join(uploadsDir, path.basename(fp.photos[0].thumbUrl))));
-check('上传文件数 +2', uploadCount() === before + 2);
+const originals = [fp.photos[0].url, fp.photos[0].thumbUrl];
+for (const [i, url] of originals.entries()) {
+  const expected = i ? thumb : photo;
+  const res = await fetch(BASE + url, { headers: { Cookie: userACookie1 } });
+  check('本人可读取原始字节且禁止共享缓存', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' &&
+    res.headers.get('cache-control').includes('no-store') && Buffer.from(await res.arrayBuffer()).equals(expected));
+  if (store) await store.assertPrivate(path.basename(url));
+  for (const route of [url, '/uploads/' + path.basename(url)]) {
+    check('匿名读图被拒绝', (await fetch(BASE + route)).status === 401);
+    check('其他账号无法读取', (await fetch(BASE + route, { headers: { Cookie: userBCookie } })).status === 404);
+  }
+}
+check('上传目录与存储模式一致', uploadCount() === before + (cosMode ? 0 : 2));
 check('新建足迹默认加入旅行连线', fp?.inRoute === true);
 
 // 4. 非法日期被拒绝且已上传文件被清理
@@ -196,11 +222,10 @@ check('超限后新上传文件已清理', uploadCount() === c2);
 check('超限失败未改动原足迹', (await call('/api/footprints')).data.footprints?.[0]?.title === '接口测试足迹');
 
 // 6. 编辑：移除旧照片、新增 2 张（带缩略图）
-const oldFiles = [fp.photos[0].url, fp.photos[0].thumbUrl].map((u) => path.join(uploadsDir, path.basename(u)));
 const upd = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '改名后的足迹', category: '人文' }, { photos: [photo, photo], thumbs: [thumb, thumb], removeIds: [fp.photos[0].id] }) });
 check('编辑：删旧图加新图', upd.status === 200 && upd.data.footprint?.photos?.length === 2 && upd.data.footprint.title === '改名后的足迹');
 await new Promise((r) => setTimeout(r, 200));
-check('旧照片与旧缩略图文件已删除', oldFiles.every((f) => !fs.existsSync(f)));
+check('旧照片与旧缩略图文件已删除', await removed(originals));
 check('新照片都有缩略图', upd.data.footprint.photos.every((p) => p.thumbUrl !== p.url));
 
 // 6.5 连线选择：单条移出/加入、编辑保留选择、批量保存、参数校验
@@ -236,7 +261,7 @@ const filesBeforeDelete = uploadCount();
 const del = await call(`/api/footprints/${fp.id}`, { method: 'DELETE' });
 await new Promise((r) => setTimeout(r, 200));
 check('删除足迹', del.status === 200);
-check('删除后照片与缩略图文件全部清理', uploadCount() === filesBeforeDelete - 4);
+check('删除后照片与缩略图文件全部清理', uploadCount() === filesBeforeDelete - (cosMode ? 0 : 4) && await removed(upd.data.footprint.photos.flatMap(p => [p.url, p.thumbUrl])));
 
 // 8.5 账号安全：登录邮箱 / 修改密码 / 邮箱找回密码 / 旧会话失效
 const security0 = await call('/api/account/security');

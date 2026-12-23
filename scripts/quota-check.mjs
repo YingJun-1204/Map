@@ -14,6 +14,9 @@ const uploadsDir = path.join(tmp, 'uploads');
 const PORT = 3199;
 const BASE = `http://127.0.0.1:${PORT}`;
 const QUOTA_MB = 0.8;
+const cosMode = process.env.PHOTO_STORAGE === 'cos';
+if (cosMode && !process.env.COS_PREFIX?.startsWith('manji-test/')) throw new Error('需要独立的 COS 测试前缀');
+const diskCount = cosMode ? 0 : 2;
 
 const photo = fs.readFileSync(path.join(serverDir, 'seed', 'photos', 'xihu.jpg'));
 const thumb = fs.readFileSync(path.join(serverDir, 'seed', 'photos', 'thumbs', 'xihu.jpg'));
@@ -57,6 +60,9 @@ const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning',
   cwd: serverDir,
   env: {
     ...process.env,
+    PHOTO_STORAGE: cosMode ? 'cos' : 'local',
+    SMTP_HOST: 'localhost', SMTP_USER: 'quota@example.com', SMTP_PASS: 'test-only',
+    EMAIL_TEST_SINK: path.join(tmp, 'mail.jsonl'),
     PORT: String(PORT),
     HOST: '127.0.0.1',
     DATA_DIR: dataDir,
@@ -82,7 +88,10 @@ async function waitReady() {
 try {
   if (!(await waitReady())) throw new Error('配额测试后端启动超时');
 
-  await call('/api/auth/register', { method: 'POST', json: { username: 'quota_user', password: 'quota12345' } });
+  const email = 'quota@example.com';
+  await call('/api/auth/register-code', { method: 'POST', json: { email } });
+  const { code } = JSON.parse(fs.readFileSync(path.join(tmp, 'mail.jsonl'), 'utf8'));
+  await call('/api/auth/register', { method: 'POST', json: { email, code, password: 'quota12345' } });
 
   // 1. 初始容量
   const s0 = await call('/api/account/storage');
@@ -93,13 +102,15 @@ try {
   // 2. 正常上传：已用空间精确等于原图+缩略图体积
   const c1 = await call('/api/footprints', { method: 'POST', body: buildForm(fields, { photos: [photo], thumbs: [thumb] }) });
   check('首次上传成功并返回最新容量', c1.status === 201 && c1.data.storage?.usedBytes === EXPECTED_BYTES && c1.data.storage?.photoCount === 1, JSON.stringify(c1).slice(0, 300));
-  check('上传文件落盘 2 个', uploadCount() === 2, `当前 ${uploadCount()}`);
+  // 远端对象和事务提交后即可响应，finally 中的本机临时文件清理可能尚在进行。
+  for (let i = 0; cosMode && uploadCount() && i < 40; i++) await sleep(25);
+  check('上传目录符合存储模式', uploadCount() === diskCount, `当前 ${uploadCount()}`);
 
   // 3. 超额上传被拒绝（413），文件被清理，数据不变
   const c2 = await call('/api/footprints', { method: 'POST', body: buildForm({ ...fields, title: '超额' }, { photos: [photo], thumbs: [thumb] }) });
   check('超出配额返回 413 并提示已用/配额', c2.status === 413 && /存储空间不足/.test(c2.data?.error || '') && /0\.8 MB/.test(c2.data?.error || ''), JSON.stringify(c2));
   await sleep(150);
-  check('超额上传的文件已清理', uploadCount() === 2, `当前 ${uploadCount()}`);
+  check('超额上传的文件已清理', uploadCount() === diskCount, `当前 ${uploadCount()}`);
   const s1 = await call('/api/account/storage');
   const list1 = await call('/api/footprints');
   check('超额后容量与足迹数保持不变', s1.data.usedBytes === EXPECTED_BYTES && list1.data.footprints?.length === 1, JSON.stringify(s1.data));
@@ -109,14 +120,14 @@ try {
   const upd = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm({ ...fields, title: '删旧换新' }, { photos: [photo], thumbs: [thumb], removeIds: [fp1.photos[0].id] }) });
   await sleep(150);
   check('编辑时删旧换新不超额且成功', upd.status === 200 && upd.data.footprint?.title === '删旧换新' && upd.data.footprint?.photos?.length === 1 && upd.data.storage?.usedBytes === EXPECTED_BYTES, JSON.stringify(upd).slice(0, 300));
-  check('旧文件被清理，仍为 2 个文件', uploadCount() === 2, `当前 ${uploadCount()}`);
+  check('换图后上传目录文件数正确', uploadCount() === diskCount, `当前 ${uploadCount()}`);
 
   // 5. 编辑：不删旧图再加 1 张 → 超额 413，原足迹不变
   const upd2 = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm(fields, { photos: [photo], thumbs: [thumb] }) });
   await sleep(150);
   const fpAfter = (await call('/api/footprints')).data.footprints?.[0];
   check('编辑追加照片超额返回 413', upd2.status === 413 && /存储空间不足/.test(upd2.data?.error || ''), JSON.stringify(upd2));
-  check('超额编辑后原足迹保持不变且新文件已清理', fpAfter?.photos?.length === 1 && uploadCount() === 2, `photos=${fpAfter?.photos?.length} files=${uploadCount()}`);
+  check('超额编辑后原足迹保持不变且新文件已清理', fpAfter?.photos?.length === 1 && uploadCount() === diskCount, `photos=${fpAfter?.photos?.length} files=${uploadCount()}`);
 
   // 6. 删除足迹后容量归零、文件清空
   const del = await call(`/api/footprints/${fp1.id}`, { method: 'DELETE' });
