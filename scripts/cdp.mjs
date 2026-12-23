@@ -15,6 +15,7 @@ export async function launchBrowser({ width = 1440, height = 900, port = 9333 } 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shj-edge-'));
   const proc = spawn(edge, [
     '--headless=new',
+    '--enable-automation',
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     `--window-size=${width},${height}`,
@@ -76,6 +77,14 @@ export async function launchBrowser({ width = 1440, height = 900, port = 9333 } 
     listeners.set(method, [...(listeners.get(method) || []), fn]);
   });
 
+  // Edge 在 Windows 可能重启自身，启动进程的 PID 与实际浏览器不同。
+  // 先核对独立配置目录，避免端口被占用时操作其他窗口。
+  const command = await send('Browser.getBrowserCommandLine').catch(() => null);
+  if (!command?.arguments.some(arg => arg.replaceAll('"', '') === '--user-data-dir=' + userDataDir)) {
+    ws.close();
+    proc.kill();
+    throw new Error('调试端口没有连接到本次测试启动的浏览器');
+  }
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -147,10 +156,12 @@ export async function launchBrowser({ width = 1440, height = 900, port = 9333 } 
       return file;
     },
     async close() {
+      // 让实际浏览器退出并回收渲染和 GPU 子进程，不能只终止启动器。
+      try { await Promise.race([send('Browser.close'), sleep(1500)]); } catch { /* 已关闭 */ }
       try { ws.close(); } catch { /* ignore */ }
       try { proc.kill(); } catch { /* ignore */ }
       await sleep(300);
-      try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); } catch { /* ignore */ }
     },
   };
 
