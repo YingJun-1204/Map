@@ -9,8 +9,11 @@ async function parseResponse(res) {
   return data;
 }
 
+let localBookId;
+
 async function request(path, { method = 'GET', body } = {}) {
   const opts = { method, credentials: 'same-origin', headers: {} };
+  if (localBookId) opts.headers['X-Manji-Book'] = String(localBookId);
   if (body instanceof FormData) {
     opts.body = body;
   } else if (body !== undefined) {
@@ -34,7 +37,8 @@ export const api = {
   register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
   resetCode: (email) => request('/api/auth/reset-code', { method: 'POST', body: { email } }),
   resetPassword: (email, code, newPassword) => request('/api/auth/reset-password', { method: 'POST', body: { email, code, newPassword } }),
-  localResetPassword: (username, newPassword) => request('/api/auth/local-reset-password', { method: 'POST', body: { username, newPassword } }),
+  useBook: (id) => { localBookId = id; },
+  switchBook: (id) => request('/api/local/book', { method: 'POST', body: { id } }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   storage: () => request('/api/account/storage'),
   accountSecurity: () => request('/api/account/security'),

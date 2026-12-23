@@ -1,5 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import EmailField from './EmailField.vue';
+import { emailError as validateEmail } from '../../../server/src/account.js';
 import { api } from '../api.js';
 
 const props = defineProps({
@@ -8,7 +10,6 @@ const props = defineProps({
 });
 const emit = defineEmits(['close', 'notify', 'busy', 'user-updated']);
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 /* ---------------------------- 修改密码 ---------------------------- */
 const currentPassword = ref('');
@@ -103,6 +104,14 @@ async function submitPassword() {
   }
 }
 
+watch(newEmail, () => {
+  emailError.value = '';
+  emailCodeMessage.value = '';
+  emailCodeSent.value = false;
+  emailCode.value = '';
+  clearEmailCooldown();
+});
+
 function openEmailForm() {
   emailError.value = '';
   emailCodeMessage.value = '';
@@ -126,8 +135,8 @@ function cancelEmailForm() {
 
 function validateEmailForm(requireCode) {
   const addr = newEmail.value.trim();
-  if (!addr) { emailError.value = '请输入邮箱地址'; return ''; }
-  if (!EMAIL_RE.test(addr)) { emailError.value = '请输入正确的邮箱地址'; return ''; }
+  emailError.value = validateEmail(addr, { newAddress: true });
+  if (emailError.value) return '';
   if (addr.toLowerCase() === boundEmail.value.toLowerCase()) {
     emailError.value = '新邮箱与当前登录邮箱相同';
     return '';
@@ -257,10 +266,7 @@ onBeforeUnmount(() => clearEmailCooldown());
             </div>
 
             <form v-if="showEmailForm" class="as-form as-email-form" autocomplete="off" @submit.prevent="submitEmail">
-              <label class="field">
-                <span class="field-label">新邮箱</span>
-                <input v-model="newEmail" type="email" maxlength="254" autocomplete="email" placeholder="you@example.com" />
-              </label>
+              <EmailField v-model="newEmail" label="新邮箱" :disabled="busy" />
               <label class="field">
                 <span class="field-label">邮箱验证码</span>
                 <div class="code-row">
@@ -300,18 +306,7 @@ onBeforeUnmount(() => clearEmailCooldown());
           </template>
         </section>
 
-        <!-- 桌面本地版：账号仅存本机，不需要邮箱 -->
-        <section v-else class="as-section">
-          <h3 class="as-section-title">本地账号</h3>
-          <p class="as-desc">本地版的数据和账号只保存在这台电脑上，不会上传到服务器，也不需要邮箱。</p>
-          <div class="as-status ok">
-            <i class="as-dot" aria-hidden="true"></i>
-            <span>当前本地账号：<strong>{{ user.username || '—' }}</strong></span>
-          </div>
-          <p class="as-desc as-local-note">
-            忘记密码时，请在登录页点击「忘记密码？」，直接在本机重置密码；本地账号与网页版账号相互独立。
-          </p>
-        </section>
+
       </div>
 
       <footer class="modal-foot">

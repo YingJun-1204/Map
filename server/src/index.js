@@ -2,15 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import compression from 'compression';
+import { randomUUID } from 'node:crypto';
+import { openLocalBooks } from './local-books.js';
+import { emailError } from './account.js';
 import { config } from './config.js';
 import { demoFootprints } from './demo.js';
 import { db, nowIso, localDateString } from './db.js';
 import {
-  authRequired, clearAuthCookie, currentUser, hashPassword,
+  authRequired as webAuthRequired, clearAuthCookie, currentUser, hashPassword,
   setAuthCookie, signToken, verifyPassword,
 } from './auth.js';
 import {
-  checkEmailSendLimit, createEmailCode, deleteEmailCode, isValidEmail, normalizeEmail,
+  checkEmailSendLimit, createEmailCode, deleteEmailCode, normalizeEmail,
   sendVerificationEmail, verifyEmailCode,
 } from './email.js';
 import { uploadPhotos, UPLOAD_FIELDS } from './upload.js';
@@ -21,6 +24,13 @@ import {
 } from './settings.js';
 
 const app = express();
+// 只有 Electron 主进程的回环服务可以使用本地足迹册。网页版始终校验登录凭证。
+const desktop = process.type === 'browser' && process.versions.electron && keySettingsEnabled;
+if (desktop && config.host !== '127.0.0.1') throw new Error('本地足迹册仅允许回环地址');
+export const desktopToken = desktop ? randomUUID() : null;
+const local = desktop ? openLocalBooks(db) : null;
+const requireOwner = local ? local.requireBook : webAuthRequired;
+const web = express.Router();
 app.disable('x-powered-by');
 // 部署在 Nginx 之后时，信任本机代理转发的 X-Forwarded-For，限流才能按真实 IP 计数
 app.set('trust proxy', 'loopback');
@@ -37,11 +47,18 @@ app.use((req, res, next) => {
   );
   next();
 });
+if (local) {
+  app.use((req, res, next) => {
+    if (req.path === '/api/health' || req.get('X-Manji-Desktop') === desktopToken) return next();
+    res.status(403).json({ error: '请在漫迹客户端内访问' });
+  });
+}
 app.use(compression());
 app.use(express.json({ limit: '256kb' }));
+if (local) app.post('/api/local/book', local.switchBook);
+else app.use(web);
 
 const CATEGORIES = ['城市', '自然', '人文', '美食', '住宿', '其他'];
-const USERNAME_RE = /^[\w\u4e00-\u9fa5]{2,20}$/;
 const MAX_NOTES = 5000;
 const MAX_PHOTO_TOTAL = 10;
 
@@ -56,12 +73,11 @@ const bindLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 15, message:
 const resetLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, message: '重置密码尝试过于频繁，请 15 分钟后再试' });
 const emailCodeLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, message: '获取验证码太频繁，请稍后再试' });
 // 不存在用户时也做一次等价耗时的哈希校验，降低通过响应时间枚举用户名的风险
-const TIMING_GUARD_HASH = hashPassword('timing-guard-not-a-real-password');
+const TIMING_GUARD_HASH = local ? null : hashPassword('timing-guard-not-a-real-password');
 const publicUser = (row) => ({ id: row.id, username: row.username, email: row.email || '' });
 
 // 条件和排序规则匹配 idx_users_email_unique，跳过桌面版的空邮箱。
 const findUserByEmail = db.prepare("SELECT * FROM users WHERE email != '' AND email COLLATE NOCASE = ?");
-const findUserByUsername = db.prepare('SELECT * FROM users WHERE username = ?');
 const findUserSecurityById = db.prepare('SELECT id, username, email, token_version FROM users WHERE id = ?');
 
 // 上游搜索结果的短时缓存，省流量也省高德配额
@@ -260,7 +276,8 @@ app.get('/api/config', (req, res) => {
     appName: '漫迹',
     searchProvider: searchProvider(),
     emailEnabled: config.emailEnabled,
-    demoEnabled: !keySettingsEnabled,
+    demoEnabled: !local,
+    localBooks: local?.state(),
     ...amapKeyInfo(),
   });
 });
@@ -324,46 +341,28 @@ async function sendCodeToEmail(email, purpose, userId = null) {
   }
 }
 
-app.post('/api/auth/register-code', emailCodeLimiter, asyncRoute(async (req, res) => {
+web.post('/api/auth/register-code', emailCodeLimiter, asyncRoute(async (req, res) => {
   if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱注册');
   const email = normalizeEmail(req.body?.email);
-  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const issue = emailError(email, { newAddress: true });
+  if (issue) throw httpError(400, issue);
   if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
   await sendCodeToEmail(email, 'register');
   res.json({ ok: true, cooldown: 60, expiresIn: 600 });
 }));
 
-app.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
+web.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
   if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (password.length < 6 || password.length > 72) throw httpError(400, '密码长度需为 6–72 位');
-
-  // 桌面本地版（ALLOW_KEY_SETTINGS=1）：账号只保存在本机，无需邮箱，继续用用户名注册
-  if (keySettingsEnabled) {
-    const username = String(req.body?.username ?? '').trim();
-    if (!USERNAME_RE.test(username)) throw httpError(400, '用户名需为 2–20 位中文、字母、数字或下划线');
-    const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
-    if (exists) throw httpError(409, '这个用户名已经被注册了');
-    const ts = nowIso();
-    let info;
-    try {
-      info = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, \'\', ?, ?)')
-        .run(username, hashPassword(password), ts);
-    } catch (e) {
-      if (String(e?.message || '').includes('UNIQUE')) throw httpError(409, '这个用户名已经被注册了');
-      throw e;
-    }
-    const user = { id: Number(info.lastInsertRowid), username, email: '', token_version: 0 };
-    setAuthCookie(res, signToken(user));
-    return res.status(201).json({ user: publicUser(user), emailEnabled: false });
-  }
 
   // 网页版：邮箱 + 6 位验证码 + 密码；邮箱直接作为登录名
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱注册');
   const email = normalizeEmail(req.body?.email);
   const code = String(req.body?.code ?? '').trim();
-  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const issue = emailError(email, { newAddress: true });
+  if (issue) throw httpError(400, issue);
   if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
   if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
 
@@ -383,26 +382,20 @@ app.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
   res.status(201).json({ user: publicUser(user) });
 }));
 
-app.post('/api/auth/login', loginLimiter, (req, res, next) => {
+web.post('/api/auth/login', loginLimiter, (req, res, next) => {
   try {
     const identifier = String(req.body?.username ?? '').trim();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     // 公开体验只返回静态样例，不签发令牌、不改写已有 Cookie，也不访问任何用户记录。
-    if (!keySettingsEnabled && identifier === 'demo') {
+    if (identifier === 'demo') {
       if (password !== 'demo') throw httpError(401, '体验账号或密码错误');
       return res.json({ user: { id: 0, username: 'demo', email: '', demo: true }, footprints: demoFootprints });
     }
-    if (!identifier || !password) throw httpError(400, keySettingsEnabled ? '请输入用户名和密码' : '请输入邮箱和密码');
-    const badCredential = keySettingsEnabled ? '用户名或密码错误' : '邮箱或密码错误';
+    if (!identifier || !password) throw httpError(400, '请输入邮箱和密码');
+    const badCredential = '邮箱或密码错误';
     // 超长输入直接按错误凭据处理，避免对超大字符串做 scrypt 白白消耗 CPU
     if (identifier.length > 254 || password.length > 72) throw httpError(401, badCredential);
-    let row = null;
-    if (keySettingsEnabled) {
-      row = findUserByUsername.get(identifier);
-    } else {
-      const email = normalizeEmail(identifier);
-      if (email) row = findUserByEmail.get(email);
-    }
+    const row = findUserByEmail.get(normalizeEmail(identifier));
     if (!row) {
       verifyPassword(password, TIMING_GUARD_HASH);
       throw httpError(401, badCredential);
@@ -417,24 +410,26 @@ app.post('/api/auth/login', loginLimiter, (req, res, next) => {
 });
 
 // 发送找回密码验证码：无论邮箱是否已注册都返回成功，避免被用来枚举账号
-app.post('/api/auth/reset-code', emailCodeLimiter, asyncRoute(async (req, res) => {
+web.post('/api/auth/reset-code', emailCodeLimiter, asyncRoute(async (req, res) => {
   if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱找回密码');
   const email = normalizeEmail(req.body?.email);
-  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const issue = emailError(email);
+  if (issue) throw httpError(400, issue);
   const row = findUserByEmail.get(email);
   if (row) await sendCodeToEmail(email, 'reset', row.id);
   res.json({ ok: true, cooldown: 60, expiresIn: 600 });
 }));
 
 // 邮箱找回密码：邮箱 + 验证码 + 新密码。校验通过后旧登录全部失效并为当前设备签发新 Cookie
-app.post('/api/auth/reset-password', resetLimiter, asyncRoute(async (req, res) => {
+web.post('/api/auth/reset-password', resetLimiter, asyncRoute(async (req, res) => {
   if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱找回密码');
   const email = normalizeEmail(req.body?.email);
   const code = String(req.body?.code ?? '').trim();
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const issue = emailError(email);
+  if (issue) throw httpError(400, issue);
   if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
   if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
 
@@ -451,53 +446,33 @@ app.post('/api/auth/reset-password', resetLimiter, asyncRoute(async (req, res) =
   res.json({ ok: true, user: publicUser(fresh) });
 }));
 
-// 桌面本地版专用：本机直接重置密码（账号只在本机，无需邮箱）。网页版不开启，返回 404
-app.post('/api/auth/local-reset-password', resetLimiter, (req, res, next) => {
-  try {
-    if (!keySettingsEnabled) throw httpError(404, '当前版本不支持本机重置密码');
-    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
-    const username = String(req.body?.username ?? '').trim();
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-    if (!username) throw httpError(400, '请输入用户名');
-    if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
-    const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
-    if (!row) throw httpError(400, '用户名不存在');
-    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-      .run(hashPassword(newPassword), row.id);
-    const fresh = findUserSecurityById.get(row.id);
-    setAuthCookie(res, signToken(fresh));
-    res.json({ ok: true, user: publicUser(fresh) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.post('/api/auth/logout', (req, res) => {
+web.post('/api/auth/logout', (req, res) => {
   clearAuthCookie(res);
   res.json({ ok: true });
 });
 
-app.get('/api/auth/me', (req, res) => {
+web.get('/api/auth/me', (req, res) => {
   const row = currentUser(req);
   res.json({ user: row ? publicUser(row) : null });
 });
 
 // 当前用户的存储容量（已用 / 配额 / 剩余 / 照片数）
-app.get('/api/account/storage', authRequired, (req, res) => {
+app.get('/api/account/storage', requireOwner, (req, res) => {
   res.json(storagePayload(req.user.id));
 });
 
 // 账号安全状态：登录邮箱与是否支持邮箱功能
-app.get('/api/account/security', authRequired, (req, res) => {
+web.get('/api/account/security', webAuthRequired, (req, res) => {
   res.json({ email: req.user.email || '', hasEmail: Boolean(req.user.email), emailEnabled: config.emailEnabled });
 });
 
 // 更换登录邮箱：先向新邮箱发验证码
-app.post('/api/account/email-code', authRequired, emailCodeLimiter, asyncRoute(async (req, res) => {
+web.post('/api/account/email-code', webAuthRequired, emailCodeLimiter, asyncRoute(async (req, res) => {
   if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
   if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱更换');
   const email = normalizeEmail(req.body?.email);
-  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const issue = emailError(email, { newAddress: true });
+  if (issue) throw httpError(400, issue);
   if (email === normalizeEmail(req.user.email)) throw httpError(400, '新邮箱与当前登录邮箱相同');
   if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已被其他账号使用');
   await sendCodeToEmail(email, 'bind', req.user.id);
@@ -505,13 +480,14 @@ app.post('/api/account/email-code', authRequired, emailCodeLimiter, asyncRoute(a
 }));
 
 // 更换登录邮箱：校验验证码后写入
-app.post('/api/account/email', bindLimiter, authRequired, (req, res, next) => {
+web.post('/api/account/email', bindLimiter, webAuthRequired, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱更换');
     const email = normalizeEmail(req.body?.email);
     const code = String(req.body?.code ?? '').trim();
-    if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+    const issue = emailError(email, { newAddress: true });
+    if (issue) throw httpError(400, issue);
     if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
     if (email === normalizeEmail(req.user.email)) throw httpError(400, '新邮箱与当前登录邮箱相同');
     if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已被其他账号使用');
@@ -532,7 +508,7 @@ app.post('/api/account/email', bindLimiter, authRequired, (req, res, next) => {
 });
 
 // 修改密码：校验当前密码；成功后递增 token_version 使其他设备上的旧登录失效，并为当前会话签发新 Cookie
-app.post('/api/account/password', passwordLimiter, authRequired, (req, res, next) => {
+web.post('/api/account/password', passwordLimiter, webAuthRequired, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
@@ -565,7 +541,7 @@ const listPhotos = db.prepare(`
   ORDER BY f.visit_date DESC, f.id DESC, p.sort_order ASC, p.id ASC
 `);
 
-app.get('/api/footprints', authRequired, (req, res) => {
+app.get('/api/footprints', requireOwner, (req, res) => {
   const rows = listFootprints.all(req.user.id);
   const photoRows = listPhotos.all(req.user.id);
   const byFootprint = new Map();
@@ -576,7 +552,7 @@ app.get('/api/footprints', authRequired, (req, res) => {
   res.json({ footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
 });
 
-app.post('/api/footprints', authRequired, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
+app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
   let files = { photos: [], thumbs: [] };
   let committed = false;
   try {
@@ -608,7 +584,7 @@ app.post('/api/footprints', authRequired, uploadPhotos.fields(UPLOAD_FIELDS), (r
   }
 });
 
-app.put('/api/footprints/:id', authRequired, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
+app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
   let files = { photos: [], thumbs: [] };
   let committed = false;
   try {
@@ -674,7 +650,7 @@ app.put('/api/footprints/:id', authRequired, uploadPhotos.fields(UPLOAD_FIELDS),
 });
 
 // 单条足迹：加入 / 移出旅行连线
-app.patch('/api/footprints/:id/route', authRequired, (req, res, next) => {
+app.patch('/api/footprints/:id/route', requireOwner, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const id = Number(req.params.id);
@@ -691,7 +667,7 @@ app.patch('/api/footprints/:id/route', authRequired, (req, res, next) => {
 });
 
 // 批量保存连线选择：传入要参与连线的足迹 id 列表，其余全部移出连线
-app.put('/api/route', authRequired, (req, res, next) => {
+app.put('/api/route', requireOwner, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const raw = req.body?.footprintIds;
@@ -725,7 +701,7 @@ app.put('/api/route', authRequired, (req, res, next) => {
   }
 });
 
-app.delete('/api/footprints/:id', authRequired, (req, res, next) => {
+app.delete('/api/footprints/:id', requireOwner, (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const existing = Number.isFinite(id) ? db.prepare('SELECT id FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
@@ -760,7 +736,7 @@ app.get('/api/search', searchLimiter, asyncRoute(async (req, res) => {
   }
 }));
 
-app.get('/api/reverse', authRequired, reverseLimiter, asyncRoute(async (req, res) => {
+app.get('/api/reverse', requireOwner, reverseLimiter, asyncRoute(async (req, res) => {
   const lng = Number(req.query.lng);
   const lat = Number(req.query.lat);
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) throw httpError(400, '坐标无效');
@@ -781,7 +757,7 @@ app.get('/api/reverse', authRequired, reverseLimiter, asyncRoute(async (req, res
 /* static files                                                        */
 /* ------------------------------------------------------------------ */
 
-if (!keySettingsEnabled) {
+if (!local) {
   app.use('/api/demo/photos', express.static(path.join(config.serverRoot, 'seed', 'photos'), {
     index: false, redirect: false, maxAge: '1d',
   }));
@@ -850,5 +826,5 @@ app.use((err, req, res, next) => {
 app.listen(config.port, config.host, () => {
   console.log(`漫迹服务已启动: http://localhost:${config.port}`);
   console.log(`地点搜索数据源: ${searchProvider() === 'amap' ? '高德 Web 服务' : 'Photon（未配置 AMAP_KEY，使用免 Key 回退）'}`);
-  console.log(`邮箱验证码: ${config.emailEnabled ? '已开启（SMTP）' : (config.emailTestSink ? '测试写入模式' : '未开启（本地版本机账号 / 网页版未配置 SMTP）')}`);
+  console.log(`邮箱验证码: ${config.emailEnabled ? '已开启（SMTP）' : (config.emailTestSink ? '测试写入模式' : '未开启（本地足迹册 / 网页版未配置 SMTP）')}`);
 });

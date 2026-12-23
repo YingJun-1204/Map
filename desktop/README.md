@@ -1,6 +1,6 @@
 # 漫迹 · 本地版（Windows 桌面端）
 
-把「漫迹」装进自己的电脑：**所有数据（账号、足迹、文字、照片）只保存在本机**，不经过任何服务器。
+把「漫迹」装进自己的电脑：**所有数据（足迹、文字、照片）只保存在本机**，不经过任何服务器。
 与网页版共用同一套前端（Vue3 + Leaflet）和后端（Express + SQLite），由 Electron 打包成 Windows 桌面程序。
 
 ## 给使用者的说明
@@ -8,8 +8,9 @@
 - 双击 exe 即可运行：不需要安装 Node、数据库、浏览器，也不用配置环境变量或 `.env`。
 - 系统要求：Windows 10/11 64 位，联网（加载高德地图瓦片与地点搜索）。
 - 首次运行如出现「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」（未购买代码签名证书时的正常提示）。
-- 启动后先注册一个本地账号（用户名 + 密码），用于登录和隔离数据；账号也只存在这台电脑上，不需要邮箱，本地版不会连接邮件服务器或网页版账号体系。
-- **账号与安全**：点击右上角头像 →「账号与安全」，可修改密码，并查看本地账号说明；忘记密码时，在登录页点「忘记密码？」即可直接在本机重置该账号密码并自动登录。修改或重置密码后，该账号之前的旧登录凭证会失效（桌面端只有本机一个登录会话）。
+- 启动后直接进入地图，无需注册或登录。点击右上角的书本图标可以查看本地存储用量。
+- 升级时每个旧账号保留为一本本地足迹册，照片、足迹、连线保持独立。首次打开最近更新足迹的那本，之后记住上次选择。多个旧账号可在书本菜单里切换。
+- **共用电脑请留意**，使用同一个 Windows 用户的人都可以查看和修改这些足迹册。需要隔离数据时请使用各自的 Windows 用户。
 - **自由连线**：点地图左下角「连线」右侧滑杆按钮，可勾选哪些足迹参与连线（按访问日期从早到晚依次连接，至少 2 站）；详情面板和编辑表单里也能单独加入 / 移出连线。
 - **旅行统计口径**：到访城市 / 到访省份按去重统计；按类型按足迹条数统计，原「城市」分类显示为「城市打卡」，避免混淆。
 - 数据位置：**安装版** `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片 + `data\settings.json` 自己的高德 Key）。
@@ -27,11 +28,11 @@ desktop/
 ├─ scripts/
 │  ├─ sync.mjs             把 ../server/src 与 ../client/dist 同步到本目录（打包/运行时使用）
 │  ├─ make-icon.mjs        用无头 Edge 渲染 favicon.svg → 256px PNG → icon.ico
-│  ├─ smoke.mjs            Electron 真机冒烟测试（CDP）：界面/本地注册/带图创建/落盘/改密/本机重置/托盘
+│  ├─ smoke.mjs            Electron 真机冒烟测试（CDP）：免登录/旧版升级/切换足迹册/带图创建/落盘/托盘
 │  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
 ├─ server/                 ← 同步生成，勿手改
 ├─ client/                 ← 同步生成，勿手改
-└─ release/                打包产物（Manji-1.0.12-Setup.exe 安装包）
+└─ release/                打包产物（Manji-1.0.13-Setup.exe 安装包）
 ```
 
 ## 开发与打包
@@ -52,7 +53,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist
-# 产物：release/Manji-1.0.12-Setup.exe（约 108 MB）
+# 产物：release/Manji-1.0.13-Setup.exe（约 108 MB）
 ```
 
 > 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。
@@ -75,7 +76,7 @@ npm run dist
 ## 自动更新与发布
 
 - 更新源：`https://map.yingzhengyu.cn/download/manji/`（服务器目录 `/opt/shanhaiji/downloads/manji/`，nginx 只开放本项目该路径）。
-- 客户端使用 `electron-updater`（generic provider）：启动 4 秒后静默检查一次，之后每 4 小时检查一次；有新版自动后台下载并校验 sha512，下载完成后页面底部出现「新版本已就绪 · 重启并更新」提示条，用户菜单里也可手动「检查更新」；退出应用时也会自动安装已下载的更新。
+- 客户端使用 `electron-updater`（generic provider）：启动 4 秒后静默检查一次，之后每 4 小时检查一次；有新版自动后台下载并校验 sha512，下载完成后页面底部出现「新版本已就绪 · 重启并更新」提示条，设置里也可手动「检查更新」；退出应用时也会自动安装已下载的更新。
 - 发布命令（在 `desktop` 目录）：`npm run release:win`（默认 patch 版本 +1）或 `npm run release:win -- 1.2.0`。脚本会先传安装包与 `.blockmap`，最后替换 `latest.yml`，并自动保留服务器上最新 2 个安装包。
 - 部署密钥默认取 `~/Desktop/serve/javaAgentKey.pem`，可用 `MANJI_DEPLOY_KEY` 覆盖；`MANJI_DEPLOY_HOST` 可覆盖服务器地址；`--skip-upload` 只本地打包不上传。
 - 用户数据在 `%APPDATA%\Manji\`，更新安装包不会改动数据目录。

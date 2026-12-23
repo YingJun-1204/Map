@@ -20,7 +20,23 @@ import { guessCategory, formatBytes, categoryLabel } from './utils.js';
 /* ------------------------------ state ------------------------------ */
 
 const mapRef = ref(null);
+const desktop = window.manjiDesktop?.isDesktop === true;
 const user = ref(null);
+const switchingBook = ref(false);
+const reload = () => window.location.reload();
+
+async function switchBook(id) {
+  if (switchingBook.value || id === user.value?.id) return;
+  switchingBook.value = true;
+  try {
+    await api.switchBook(id);
+    // 重新读取整本足迹册，避免旧地图、筛选条件和预览混入新足迹。
+    reload();
+  } catch (e) {
+    switchingBook.value = false;
+    toast(e.message || '切换足迹册失败', 'error');
+  }
+}
 const isDemo = computed(() => user.value?.demo === true);
 const booting = ref(true);
 const config = ref({
@@ -382,6 +398,7 @@ async function loadStorage() {
 
 function requireAuth() {
   if (user.value) return true;
+  if (desktop || booting.value) return false;
   ui.authMode = 'login';
   authError.value = '';
   ui.auth = true;
@@ -407,20 +424,16 @@ function switchAuth(mode) {
   authError.value = '';
 }
 
-async function submitAuth({ mode, identifier, email, code, username, password, newPassword }) {
+async function submitAuth({ mode, identifier, email, code, password, newPassword }) {
   if (authBusy.value || booting.value || user.value) return;
   authBusy.value = true;
   authError.value = '';
   try {
     let res;
     if (mode === 'register') {
-      res = config.value.emailEnabled
-        ? await api.register({ email, code, password })
-        : await api.register({ username, password });
+      res = await api.register({ email, code, password });
     } else if (mode === 'reset') {
       res = await api.resetPassword(email, code, newPassword);
-    } else if (mode === 'local-reset') {
-      res = await api.localResetPassword(username, newPassword);
     } else {
       res = await api.login(identifier, password);
     }
@@ -434,7 +447,7 @@ async function submitAuth({ mode, identifier, email, code, username, password, n
       return;
     }
     if (mode === 'register') toast(`注册成功，欢迎 ${res.user.username}`, 'success');
-    else if (mode === 'reset' || mode === 'local-reset') toast('密码已重置，已为你自动登录', 'success');
+    else if (mode === 'reset') toast('密码已重置，已为你自动登录', 'success');
     else toast(`欢迎回来，${res.user.username}`, 'success');
     await Promise.all([loadFootprints(), loadStorage()]);
   } catch (e) {
@@ -769,7 +782,7 @@ function onLocate() {
 
 function openRouteManager() {
   if (!user.value) {
-    toast('登录后可以挑选参与连线的足迹');
+    if (!desktop) toast('登录后可以挑选参与连线的足迹');
     openAuth('login');
     return;
   }
@@ -874,8 +887,11 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey);
   initUpdates();
   initClosePrompt();
-  const [meRes, cfg] = await Promise.all([api.me().catch(() => null), api.config().catch(() => null)]);
-  if (meRes?.user) user.value = meRes.user;
+  const [meRes, cfg] = await Promise.all([desktop ? null : api.me().catch(() => null), api.config().catch(() => null)]);
+  if (desktop && cfg?.localBooks?.current) {
+    user.value = cfg.localBooks.current;
+    api.useBook(user.value.id);
+  } else if (meRes?.user) user.value = meRes.user;
   if (cfg) config.value = { ...config.value, ...cfg };
   if (user.value) await Promise.all([loadFootprints(), loadStorage()]);
   booting.value = false;
@@ -956,13 +972,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       </button>
 
       <template v-if="user">
-        <button type="button" class="avatar-btn" :class="{ 'demo-avatar': isDemo }" :title="isDemo ? '体验账号 demo' : user.username" @click="menuOpen = !menuOpen">{{ isDemo ? '体验中' : user.username.slice(0, 1).toUpperCase() }}</button>
+        <button v-if="desktop" class="nav-icon local-books" type="button" title="本地足迹册与存储空间" aria-label="本地足迹册与存储空间" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 3v14m3-9h4"/></svg>
+        </button>
+        <button v-else type="button" class="avatar-btn" :class="{ 'demo-avatar': isDemo }" :title="isDemo ? '体验账号 demo' : user.username" @click="menuOpen = !menuOpen">{{ isDemo ? '体验中' : user.username.slice(0, 1).toUpperCase() }}</button>
         <transition name="drop">
           <div v-if="menuOpen" class="user-menu">
-            <div class="um-name">{{ user.username }}</div>
-            <div v-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
+            <div class="um-name">{{ desktop ? '本地足迹册' : user.username }}</div>
+            <template v-if="desktop">
+              <div class="um-sub">数据仅保存在这台电脑上</div>
+              <label v-if="config.localBooks.books.length > 1" class="field book-switch">
+                <span class="field-label">切换足迹册</span>
+                <select :value="user.id" :disabled="switchingBook" @change="switchBook(Number($event.target.value))">
+                  <option v-for="book in config.localBooks.books" :key="book.id" :value="book.id">{{ book.name }}</option>
+                </select>
+              </label>
+            </template>
+            <div v-else-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
             <div v-if="isDemo" class="um-sub">体验数据只在当前页面可见，刷新或退出后清空。</div>
-            <div v-else class="um-sub">已登录 · {{ config.keySettingsEnabled ? '数据保存在本机' : '足迹云端同步' }}</div>
+            <div v-else-if="!desktop" class="um-sub">已登录 · 足迹云端同步</div>
             <div v-if="storage" class="um-storage">
               <div class="um-storage-row">
                 <span>存储空间</span>
@@ -977,16 +1005,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 {{ storage.percent >= 100 ? '空间已满，删除旧照片后才能继续上传' : '空间快满了，删除部分旧照片可释放容量' }}
               </p>
             </div>
-            <button v-if="!isDemo" type="button" class="um-action um-security" @click="openSecurity">
+            <button v-if="!desktop && !isDemo" type="button" class="um-action um-security" @click="openSecurity">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.4 7.5 9.5 4.4-1.1 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="m9 12 2.2 2.2L15.2 10" /></svg>
               <span>账号与安全</span>
             </button>
-            <button type="button" class="um-logout" @click="logout">{{ isDemo ? '退出体验' : '退出登录' }}</button>
+            <button v-if="!desktop" type="button" class="um-logout" @click="logout">{{ isDemo ? '退出体验' : '退出登录' }}</button>
           </div>
         </transition>
         <div v-if="menuOpen" class="menu-backdrop" @click="menuOpen = false"></div>
       </template>
-      <button v-else type="button" class="btn primary nav-login" @click="openAuth('login')">登录 / 注册</button>
+      <button v-else-if="!desktop && !booting" type="button" class="btn primary nav-login" @click="openAuth('login')">登录 / 注册</button>
     </nav>
 
     <!-- 筛选提示 -->
@@ -1041,13 +1069,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
     <!-- 新手引导 / 空状态 -->
     <div v-if="!booting && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route" class="onboarding-wrap">
-      <div v-if="!user" class="onboarding glass">
+      <div v-if="desktop && !user" class="onboarding glass">
+        <h2 class="serif">未能打开本地足迹册</h2>
+        <button type="button" class="btn primary" @click="reload">重新加载</button>
+      </div>
+      <div v-else-if="!user" class="onboarding glass">
         <div class="ob-kicker serif">TRAVEL ATLAS</div>
         <h2 class="serif">把每一段旅程，钉在地图上</h2>
         <p>搜索地点、点亮足迹、上传照片、写下故事。登录后，你的足迹和照片只属于你自己。</p>
         <div class="ob-actions">
           <button v-if="config.demoEnabled" type="button" class="btn primary" :disabled="authBusy" @click="startDemo">免注册体验</button>
-          <button v-if="!config.demoEnabled || config.emailEnabled" type="button" class="btn" :class="config.demoEnabled ? 'ghost' : 'primary'" @click="openAuth('register')">注册账号</button>
+          <button v-if="config.emailEnabled" type="button" class="btn" :class="config.demoEnabled ? 'ghost' : 'primary'" @click="openAuth('register')">注册账号</button>
           <button type="button" class="btn ghost" @click="openAuth('login')">{{ config.demoEnabled ? '登录' : '我有账号，去登录' }}</button>
         </div>
         <p v-if="config.demoEnabled" class="demo-note">体验时可自由编辑，刷新或退出后清空修改。</p>
@@ -1113,7 +1145,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <StatsModal v-if="ui.stats" :footprints="footprints" @close="ui.stats = false" />
 
     <AuthModal
-      v-if="ui.auth"
+      v-if="!desktop && ui.auth"
       :demo-enabled="config.demoEnabled"
       @demo="startDemo"
       :mode="ui.authMode"
@@ -1126,7 +1158,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     />
 
     <AccountSecurityModal
-      v-if="ui.security && user && !isDemo"
+      v-if="!desktop && ui.security && user && !isDemo"
       :user="user"
       :email-enabled="config.emailEnabled"
       @close="closeSecurity"

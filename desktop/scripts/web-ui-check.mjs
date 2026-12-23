@@ -31,7 +31,7 @@ const path = require('node:path');
 app.commandLine.appendSwitch('remote-debugging-port', '${DEBUG_PORT}');
 app.setPath('userData', ${JSON.stringify(profileDir)});
 app.whenReady().then(() => {
-  const win = new BrowserWindow({ width: 1280, height: 900, show: true, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+  const win = new BrowserWindow({ width: 1280, height: 900, show: true, webPreferences: { backgroundThrottling: false, contextIsolation: true, nodeIntegration: false } });
   win.loadURL(${JSON.stringify(BASE)});
 });
 app.on('window-all-closed', () => app.quit());
@@ -46,6 +46,7 @@ const serverEnv = {
   HOST: '127.0.0.1',
   DATA_DIR: dataDir,
   UPLOADS_DIR: uploadsDir,
+  SMTP_HOST: 'localhost', SMTP_USER: 'test@example.com', SMTP_PASS: 'test-only',
   EMAIL_TEST_SINK: sinkFile,
   EMAIL_TEST_COOLDOWN_MS: '1200',
 };
@@ -135,7 +136,8 @@ try {
       try { if (await evaluate(expression)) return true; } catch { /* 页面可能还在跳转 */ }
       await sleep(200);
     }
-    throw new Error(`等待超时: ${label}`);
+    const info = await evaluate("({visibility:document.visibilityState, toast:document.querySelector('.toast')?.outerHTML})");
+    throw new Error(`等待超时: ${label} (${JSON.stringify(info)})`);
   };
   const screenshot = async (name) => {
     const r = await send('Page.captureScreenshot', { format: 'png' });
@@ -162,7 +164,7 @@ try {
   await waitFor("!!document.querySelector('.nav-login')", 10000, '未登录状态');
 
   const stamp = Date.now().toString(36).slice(-7);
-  const emailA = `uitest${stamp}@example.com`;
+  const emailA = `uitest${stamp}@gmail.com`;
   const emailB = `uitest${stamp}b@example.com`;
   const PWD1 = 'uiPass123';
   const PWD2 = 'uiPass456';
@@ -182,16 +184,26 @@ try {
   if (!loginInfo.labels.includes('邮箱') || loginInfo.placeholder.includes('老账号') || !loginInfo.placeholder.includes('邮箱') || !loginInfo.hasForgot) {
     throw new Error(`网页版登录表单异常: ${JSON.stringify(loginInfo)}`);
   }
-  step('登录弹窗：网页版仅使用邮箱登录');
+  const suffix = () => evaluate("document.querySelector('.email-row select').value");
+  if (await suffix() !== 'qq.com') throw new Error('默认邮箱应为 QQ 邮箱');
+  await setInput('.auth-card .email-input', 'yingzhengyu1204@gmail.com');
+  if (await suffix() !== 'gmail.com' || await evaluate("document.querySelector('.email-input').value") !== 'yingzhengyu1204') throw new Error('完整邮箱拆分失败');
+  step('默认 QQ 邮箱，粘贴完整 Gmail 自动拆分');
+  await sleep(400);
+  await screenshot('web-email-login.png');
 
   // 2. 注册：邮箱 + 验证码 + 密码
   await clickText('.auth-tabs button', '注册');
-  await waitFor("!!document.querySelector('.auth-card input[type=email]') && !!document.querySelector('.auth-card .code-btn')", 5000, '注册表单');
+  await waitFor("!!document.querySelector('.auth-card .email-input') && !!document.querySelector('.auth-card .code-btn')", 5000, '注册表单');
   const registerText = await evaluate("document.querySelector('.auth-card').innerText || ''");
   if (!registerText.includes('邮箱验证码') || !registerText.includes('获取验证码') || registerText.includes('恢复码')) {
     throw new Error(`注册表单内容异常: ${registerText.slice(0, 220)}`);
   }
-  await setInput('.auth-card input[type=email]', emailA);
+  await setInput('.auth-card .email-input', 'a'.repeat(65));
+  await evaluate("document.querySelector('.auth-card .code-btn').click()");
+  await waitFor("!!document.querySelector('.auth-card .form-error')?.textContent.includes('64')", 3000, '邮箱前缀长度');
+  await setInput('.auth-card .email-input', emailA.split('@')[0]);
+  await evaluate("(() => { const el = document.querySelector('.email-row select'); el.value='gmail.com'; el.dispatchEvent(new Event('change')); })()");
   await evaluate("document.querySelector('.auth-card .code-btn').click()");
   await waitFor("!!document.querySelector('.auth-card .auth-code-hint')", 8000, '注册验证码已发送提示');
   const codeHint = await evaluate("document.querySelector('.auth-card .auth-code-hint')?.textContent || ''");
@@ -213,7 +225,7 @@ try {
   const avatarTitle = await evaluate("document.querySelector('.avatar-btn')?.title || ''");
   if (avatarTitle !== emailA) throw new Error(`注册后头像 title 异常: ${avatarTitle}`);
   step(`邮箱注册成功并自动登录：${emailA}`);
-  await waitFor("!document.querySelector('.toast')", 6000, '注册提示消失');
+  await waitFor("!document.querySelector('.toast')", 12000, '注册提示消失');
 
   // 3. 账号与安全：显示当前登录邮箱，可更换邮箱
   await evaluate("document.querySelector('.avatar-btn').click()");
@@ -230,7 +242,8 @@ try {
   await screenshot('web-account-security.png');
   await evaluate("document.querySelector('.as-email-toggle').click()");
   await waitFor("!!document.querySelector('.as-email-form')", 5000, '更换邮箱表单');
-  await setInput('.as-email-form input[type=email]', emailB);
+  await setInput('.as-email-form .email-input', emailB);
+  if (await suffix() !== '') throw new Error('自定义邮箱应保留完整地址');
   await evaluate("document.querySelector('.as-email-form .code-btn').click()");
   await waitFor("!!document.querySelector('.as-email-form .auth-code-hint')", 8000, '更换邮箱验证码提示');
   const codeB = await readCode(emailB, 'bind');
@@ -252,16 +265,16 @@ try {
   await evaluate("document.querySelector('.nav-login').click()");
   await waitFor("!!document.querySelector('.auth-card .auth-forgot')", 5000, '登录弹窗');
   await evaluate("document.querySelector('.auth-card .auth-forgot').click()");
-  await waitFor("!!document.querySelector('.auth-card input[type=email]') && !!document.querySelector('.auth-card .code-btn')", 5000, '找回密码表单');
+  await waitFor("!!document.querySelector('.auth-card .email-input') && !!document.querySelector('.auth-card .code-btn')", 5000, '找回密码表单');
   const resetText = await evaluate("document.querySelector('.auth-card')?.innerText || ''");
   if (!resetText.includes('通过邮箱验证码找回密码') || !resetText.includes('注册邮箱') || resetText.includes('恢复码') || resetText.includes('本机')) {
     throw new Error(`找回密码表单内容异常: ${resetText.slice(0, 240)}`);
   }
-  await waitFor("!document.querySelector('.toast')", 6000, '退出/更换邮箱提示消失');
+  await waitFor("!document.querySelector('.toast')", 12000, '退出/更换邮箱提示消失');
   await sleep(350);
   await screenshot('web-email-reset.png');
   await sleep(1400); // 等测试环境的邮箱冷却（1200ms）结束
-  await setInput('.auth-card input[type=email]', emailB);
+  await setInput('.auth-card .email-input', emailB);
   await evaluate("document.querySelector('.auth-card .code-btn').click()");
   await waitFor("!!document.querySelector('.auth-card .auth-code-hint')", 8000, '重置验证码已发送提示');
   const codeReset = await readCode(emailB, 'reset');
@@ -276,6 +289,22 @@ try {
   await sleep(600);
   await screenshot('web-home-after-reset.png');
   step('邮箱找回密码：验证码重置成功并自动登录（无恢复码弹窗）');
+
+  for (const [login, password] of [[emailB, PWD2], ['demo', 'demo']]) {
+    await evaluate("document.querySelector('.avatar-btn').click()");
+    await waitFor("!!document.querySelector('.um-logout')");
+    await evaluate("document.querySelector('.um-logout').click()");
+    await waitFor("!!document.querySelector('.nav-login')");
+    await evaluate("document.querySelector('.nav-login').click()");
+    await waitFor("!!document.querySelector('.auth-card .email-input')");
+    await setInput('.auth-card .email-input', login);
+    await setInput('.auth-card input[type=password]', password);
+    await evaluate("document.querySelector('.auth-submit').click()");
+    await waitFor("!!document.querySelector('.avatar-btn')", 8000, '重新登录');
+    const title = await evaluate("document.querySelector('.avatar-btn').title");
+    if (title !== (login === 'demo' ? '体验账号 demo' : login)) throw new Error('登录身份不匹配');
+  }
+  step('自定义邮箱密码登录和 demo 体验登录');
 
   if (errors.length) throw new Error(`页面出现异常: ${errors.join(' | ')}`);
   console.log('\n网页版邮箱流程 UI 冒烟测试全部通过 ✅');

@@ -114,6 +114,14 @@ const emailB = `chk${stamp}b@example.com`;
 const emailC = `chk${stamp}c@example.com`;
 const PWD1 = 'secret123';
 
+const longest = 'x'.repeat(64) + '@example.com';
+const tooLong = 'x' + longest;
+const sendRegister = (email) => call('/api/auth/register-code', { method: 'POST', json: { email } });
+check('网页版没有切换本地足迹册接口', (await call('/api/local/book', { method: 'POST', json: { id: 1 } })).status === 404);
+check('邮箱前缀允许 64 位，后缀单独计算', (await sendRegister(longest)).status === 200);
+check('新邮箱前缀 65 位被拒绝', (await sendRegister(tooLong)).status === 400);
+check('旧邮箱找回入口不限制前缀', (await call('/api/auth/reset-code', { method: 'POST', json: { email: tooLong } })).status === 200);
+
 const regCode1 = await call('/api/auth/register-code', { method: 'POST', json: { email: emailA.toUpperCase() } });
 const codeA = readCode(emailA, 'register');
 check('发送注册验证码（邮箱归一化为小写）', regCode1.status === 200 && regCode1.data.ok === true && /^\d{6}$/.test(codeA), JSON.stringify(regCode1.data));
