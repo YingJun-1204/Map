@@ -1,0 +1,836 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import compression from 'compression';
+import { config } from './config.js';
+import { db, nowIso, localDateString } from './db.js';
+import {
+  authRequired, clearAuthCookie, currentUser, hashPassword,
+  setAuthCookie, signToken, verifyPassword,
+} from './auth.js';
+import {
+  checkEmailSendLimit, createEmailCode, deleteEmailCode, isValidEmail, normalizeEmail,
+  sendVerificationEmail, verifyEmailCode,
+} from './email.js';
+import { uploadPhotos, UPLOAD_FIELDS } from './upload.js';
+import { reverseGeocode, searchPlaces, searchProvider, verifyAmapKey } from './search.js';
+import { createRateLimiter, createTtlCache } from './guard.js';
+import {
+  amapKeyInfo, getAmapKey, keySettingsEnabled, setStoredAmapKey,
+} from './settings.js';
+
+const app = express();
+app.disable('x-powered-by');
+// 部署在 Nginx 之后时，信任本机代理转发的 X-Forwarded-For，限流才能按真实 IP 计数
+app.set('trust proxy', 'loopback');
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(), microphone=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data: blob: https://*.autonavi.com; style-src 'self' 'unsafe-inline'; "
+    + "script-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+  );
+  next();
+});
+app.use(compression());
+app.use(express.json({ limit: '256kb' }));
+
+const CATEGORIES = ['城市', '自然', '人文', '美食', '住宿', '其他'];
+const USERNAME_RE = /^[\w\u4e00-\u9fa5]{2,20}$/;
+const MAX_NOTES = 5000;
+const MAX_PHOTO_TOTAL = 10;
+
+// 防刷：登录 / 注册 / 搜索 / 逆地理编码各自独立限流
+const loginLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, message: '登录尝试过于频繁，请 10 分钟后再试' });
+const registerLimiter = createRateLimiter({ windowMs: 60 * 60_000, max: 10, message: '注册过于频繁，请稍后再试' });
+const searchLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: '搜索太频繁了，请稍等几秒再试' });
+const reverseLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: '请求太频繁了，请稍等几秒再试' });
+const settingsLimiter = createRateLimiter({ windowMs: 60_000, max: 12, message: '操作太频繁了，请稍后再试' });
+const passwordLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, message: '操作过于频繁，请 10 分钟后再试' });
+const bindLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 15, message: '操作过于频繁，请稍后再试' });
+const resetLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, message: '重置密码尝试过于频繁，请 15 分钟后再试' });
+const emailCodeLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, message: '获取验证码太频繁，请稍后再试' });
+// 不存在用户时也做一次等价耗时的哈希校验，降低通过响应时间枚举用户名的风险
+const TIMING_GUARD_HASH = hashPassword('timing-guard-not-a-real-password');
+const publicUser = (row) => ({ id: row.id, username: row.username, email: row.email || '' });
+
+const findUserByEmail = db.prepare("SELECT * FROM users WHERE email != '' AND email = ?");
+const findUserByUsername = db.prepare('SELECT * FROM users WHERE username = ?');
+const findUserSecurityById = db.prepare('SELECT id, username, email, token_version FROM users WHERE id = ?');
+
+// 上游搜索结果的短时缓存，省流量也省高德配额
+const searchCache = createTtlCache({ ttlMs: 10 * 60_000, max: 300 });
+const reverseCache = createTtlCache({ ttlMs: 30 * 60_000, max: 300 });
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function removeUploadedFiles(files) {
+  for (const file of files || []) {
+    if (file?.path) fs.promises.unlink(file.path).catch(() => {});
+  }
+}
+
+function removePhotoFiles(photoRows) {
+  for (const p of photoRows || []) {
+    for (const name of [p.filename, p.thumb_filename]) {
+      if (name) fs.promises.unlink(path.join(config.uploadsDir, name)).catch(() => {});
+    }
+  }
+}
+
+/** 从 multer 的 fields 结果里取出原图与缩略图，并清理多余的缩略图 */
+function pickFiles(req) {
+  const f = req.files || {};
+  const photos = Array.isArray(f.photos) ? f.photos : [];
+  const thumbs = Array.isArray(f.thumbs) ? f.thumbs : [];
+  const paired = thumbs.slice(0, photos.length);
+  const extra = thumbs.slice(photos.length);
+  if (extra.length) removeUploadedFiles(extra);
+  return { photos, thumbs: paired };
+}
+
+const originalName = (file) => Buffer.from(file.originalname || '', 'latin1').toString('utf8').slice(0, 120);
+
+/* --------------------------- 存储配额（每用户 500MB） --------------------------- */
+
+const fmtMB = (bytes) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+function storageUsage(userId) {
+  const row = db.prepare(
+    `SELECT COALESCE(SUM(p.size_bytes + p.thumb_size_bytes), 0) AS used, COUNT(*) AS cnt
+     FROM photos p JOIN footprints f ON f.id = p.footprint_id
+     WHERE f.user_id = ?`,
+  ).get(userId);
+  return { usedBytes: Number(row?.used || 0), photoCount: Number(row?.cnt || 0) };
+}
+
+function storagePayload(userId) {
+  const { usedBytes, photoCount } = storageUsage(userId);
+  const quotaBytes = config.userQuotaBytes;
+  const limited = quotaBytes > 0;
+  const rawPercent = limited ? (usedBytes / quotaBytes) * 100 : null;
+  return {
+    usedBytes,
+    quotaBytes,
+    unlimited: !limited,
+    remainingBytes: limited ? Math.max(0, quotaBytes - usedBytes) : null,
+    // 已用但不足 0.1% 时也显示 0.1%，让进度条有可见反馈
+    percent: limited ? (usedBytes > 0 ? Math.min(100, Math.max(0.1, Math.round(rawPercent * 10) / 10)) : 0) : null,
+    photoCount,
+  };
+}
+
+const uploadedBytes = ({ photos, thumbs }) => photos.reduce((sum, f) => sum + (f.size || 0), 0)
+  + thumbs.reduce((sum, f) => sum + (f.size || 0), 0);
+
+function assertQuota(usedBytes, addBytes) {
+  const quota = config.userQuotaBytes;
+  if (quota > 0 && usedBytes + addBytes > quota) {
+    throw httpError(413, `存储空间不足：已用 ${fmtMB(usedBytes)} / ${fmtMB(quota)}，本次需要 ${fmtMB(addBytes)}。请删除部分旧照片后再上传。`);
+  }
+}
+
+const text = (v, max) => String(v ?? '').trim().slice(0, max);
+
+function isValidDateString(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 1970 || y > 2100) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function serializeFootprint(row, photoRows = []) {
+  return {
+    id: row.id,
+    title: row.title,
+    address: row.address,
+    city: row.city,
+    province: row.province,
+    lat: row.lat,
+    lng: row.lng,
+    category: row.category,
+    visitDate: row.visit_date,
+    notes: row.notes,
+    inRoute: row.in_route !== 0,
+    photos: photoRows.map((p) => ({
+      id: p.id,
+      url: `/uploads/${p.filename}`,
+      thumbUrl: `/uploads/${p.thumb_filename || p.filename}`,
+      name: p.original_name || '',
+    })),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const photosOfFootprint = (footprintId) => db.prepare(
+  'SELECT * FROM photos WHERE footprint_id = ? ORDER BY sort_order ASC, id ASC',
+).all(footprintId);
+
+function getFootprintForUser(id, userId) {
+  const row = db.prepare('SELECT * FROM footprints WHERE id = ? AND user_id = ?').get(id, userId);
+  if (!row) return null;
+  return serializeFootprint(row, photosOfFootprint(row.id));
+}
+
+/** 写入照片记录：thumbs[i] 与 photos[i] 按下标一一对应，缺省时缩略图为空（前端回退原图） */
+function insertPhotos(footprintId, startOrder, { photos, thumbs }, ts) {
+  const insert = db.prepare(
+    `INSERT INTO photos (footprint_id, filename, thumb_filename, original_name, sort_order, size_bytes, thumb_size_bytes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  let order = startOrder;
+  photos.forEach((file, i) => {
+    const thumb = thumbs[i];
+    insert.run(footprintId, file.filename, thumb ? thumb.filename : '', originalName(file), order++, file.size || 0, thumb ? (thumb.size || 0) : 0, ts);
+  });
+}
+
+function parseCoord(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return NaN; // 拒绝空字符串、null、布尔值等（Number('') === 0 会把无效坐标误当成 0）
+}
+
+function parseBooleanField(value, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'boolean') return value;
+  const s = String(value).trim().toLowerCase();
+  if (['1', 'true', 'on', 'yes'].includes(s)) return true;
+  if (['0', 'false', 'off', 'no', ''].includes(s)) return false;
+  return fallback;
+}
+
+function validateFootprintBody(body, { defaultInRoute = true } = {}) {
+  const title = text(body.title, 60);
+  if (!title) throw httpError(400, '请填写地点名称');
+
+  const lat = parseCoord(body.lat);
+  const lng = parseCoord(body.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw httpError(400, '地图坐标无效，请重新选点');
+  }
+
+  let visitDate = text(body.visitDate, 10);
+  if (!visitDate) visitDate = localDateString();
+  if (!isValidDateString(visitDate)) throw httpError(400, '访问日期无效，请重新选择');
+
+  const category = CATEGORIES.includes(body.category) ? body.category : '城市';
+
+  return {
+    title,
+    address: text(body.address, 200),
+    city: text(body.city, 40),
+    province: text(body.province, 40),
+    lat,
+    lng,
+    category,
+    visitDate,
+    notes: text(body.notes, MAX_NOTES),
+    inRoute: parseBooleanField(body.inRoute, defaultInRoute),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* meta                                                                */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/health', (req, res) => res.json({ ok: true, time: nowIso() }));
+
+app.get('/api/config', (req, res) => {
+  res.json({
+    appName: '漫迹',
+    searchProvider: searchProvider(),
+    emailEnabled: config.emailEnabled,
+    ...amapKeyInfo(),
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 本地版设置：自己的高德 Key（仅桌面版开启，网页版返回 404）              */
+/* ------------------------------------------------------------------ */
+
+const settingsPayload = () => ({ ...amapKeyInfo(), searchProvider: searchProvider() });
+
+app.get('/api/settings/amap', (req, res) => {
+  if (!keySettingsEnabled) return res.status(404).json({ error: '当前版本不支持修改高德 Key' });
+  return res.json(settingsPayload());
+});
+
+app.post('/api/settings/amap', settingsLimiter, asyncRoute(async (req, res) => {
+  if (!keySettingsEnabled) return res.status(404).json({ error: '当前版本不支持修改高德 Key' });
+  // 必须是 JSON 请求且显式携带 string 类型的 key：清除 Key 需要传空字符串，
+  // 不能把缺省/表单提交误判成「清除」，避免被跨站表单意外重置设置
+  if (!req.is('application/json') || typeof req.body?.key !== 'string') {
+    return res.status(400).json({ error: '请求格式不正确' });
+  }
+  const key = req.body.key.trim();
+  if (key) {
+    if (!/^[A-Za-z0-9]{16,64}$/.test(key)) {
+      return res.status(400).json({ error: '高德 Key 格式不正确，请确认完整复制（通常为 32 位字母数字）' });
+    }
+    // 保存前先实际调用一次高德接口，避免把无效 Key 存进去导致搜索不可用
+    try {
+      await verifyAmapKey(key);
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Key 验证失败，请检查后重试' });
+    }
+  }
+  setStoredAmapKey(key);
+  // 换 Key 后清掉旧缓存，保证后续结果来自新 Key
+  searchCache.clear();
+  reverseCache.clear();
+  return res.json({ ok: true, ...settingsPayload() });
+}));
+
+/* ------------------------------------------------------------------ */
+/* auth                                                                */
+/* ------------------------------------------------------------------ */
+
+/** 生成并发送验证码：先做邮箱级限频，写入数据库后发信；发信失败删除该验证码，方便用户重试 */
+async function sendCodeToEmail(email, purpose, userId = null) {
+  const limit = checkEmailSendLimit(email);
+  if (!limit.ok) {
+    const err = httpError(429, limit.message);
+    err.retryAfter = limit.retryAfter;
+    throw err;
+  }
+  const { id, code } = createEmailCode({ email, purpose, userId });
+  try {
+    await sendVerificationEmail({ to: email, code, purpose });
+  } catch (err) {
+    deleteEmailCode(id);
+    console.error('[email] 验证码邮件发送失败:', err?.message || err);
+    throw httpError(502, '验证码邮件发送失败，请稍后再试');
+  }
+}
+
+app.post('/api/auth/register-code', emailCodeLimiter, asyncRoute(async (req, res) => {
+  if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+  if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱注册');
+  const email = normalizeEmail(req.body?.email);
+  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
+  await sendCodeToEmail(email, 'register');
+  res.json({ ok: true, cooldown: 60, expiresIn: 600 });
+}));
+
+app.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
+  if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (password.length < 6 || password.length > 72) throw httpError(400, '密码长度需为 6–72 位');
+
+  // 桌面本地版（ALLOW_KEY_SETTINGS=1）：账号只保存在本机，无需邮箱，继续用用户名注册
+  if (keySettingsEnabled) {
+    const username = String(req.body?.username ?? '').trim();
+    if (!USERNAME_RE.test(username)) throw httpError(400, '用户名需为 2–20 位中文、字母、数字或下划线');
+    const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    if (exists) throw httpError(409, '这个用户名已经被注册了');
+    const ts = nowIso();
+    let info;
+    try {
+      info = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, \'\', ?, ?)')
+        .run(username, hashPassword(password), ts);
+    } catch (e) {
+      if (String(e?.message || '').includes('UNIQUE')) throw httpError(409, '这个用户名已经被注册了');
+      throw e;
+    }
+    const user = { id: Number(info.lastInsertRowid), username, email: '', token_version: 0 };
+    setAuthCookie(res, signToken(user));
+    return res.status(201).json({ user: publicUser(user), emailEnabled: false });
+  }
+
+  // 网页版：邮箱 + 6 位验证码 + 密码；邮箱直接作为登录名
+  if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱注册');
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code ?? '').trim();
+  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
+  if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
+
+  verifyEmailCode({ email, purpose: 'register', code });
+  const ts = nowIso();
+  let info;
+  try {
+    info = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
+      .run(email, email, hashPassword(password), ts);
+  } catch (e) {
+    // 并发注册同一邮箱时由唯一索引兜底
+    if (String(e?.message || '').includes('UNIQUE')) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
+    throw e;
+  }
+  const user = { id: Number(info.lastInsertRowid), username: email, email, token_version: 0 };
+  setAuthCookie(res, signToken(user));
+  res.status(201).json({ user: publicUser(user) });
+}));
+
+app.post('/api/auth/login', loginLimiter, (req, res, next) => {
+  try {
+    const identifier = String(req.body?.username ?? '').trim(); // 网页版只接受邮箱；本地版接受用户名
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!identifier || !password) throw httpError(400, keySettingsEnabled ? '请输入用户名和密码' : '请输入邮箱和密码');
+    const badCredential = keySettingsEnabled ? '用户名或密码错误' : '邮箱或密码错误';
+    // 超长输入直接按错误凭据处理，避免对超大字符串做 scrypt 白白消耗 CPU
+    if (identifier.length > 254 || password.length > 72) throw httpError(401, badCredential);
+    let row = null;
+    if (keySettingsEnabled) {
+      row = findUserByUsername.get(identifier);
+    } else {
+      const email = normalizeEmail(identifier);
+      if (email) row = findUserByEmail.get(email);
+    }
+    if (!row) {
+      verifyPassword(password, TIMING_GUARD_HASH);
+      throw httpError(401, badCredential);
+    }
+    if (!verifyPassword(password, row.password_hash)) throw httpError(401, badCredential);
+    const user = { id: row.id, username: row.username, email: row.email || '', token_version: row.token_version ?? 0 };
+    setAuthCookie(res, signToken(user));
+    res.json({ user: publicUser(row) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 发送找回密码验证码：无论邮箱是否已注册都返回成功，避免被用来枚举账号
+app.post('/api/auth/reset-code', emailCodeLimiter, asyncRoute(async (req, res) => {
+  if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+  if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱找回密码');
+  const email = normalizeEmail(req.body?.email);
+  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  const row = findUserByEmail.get(email);
+  if (row) await sendCodeToEmail(email, 'reset', row.id);
+  res.json({ ok: true, cooldown: 60, expiresIn: 600 });
+}));
+
+// 邮箱找回密码：邮箱 + 验证码 + 新密码。校验通过后旧登录全部失效并为当前设备签发新 Cookie
+app.post('/api/auth/reset-password', resetLimiter, asyncRoute(async (req, res) => {
+  if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+  if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱找回密码');
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code ?? '').trim();
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
+  if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
+
+  const row = findUserByEmail.get(email);
+  if (!row) {
+    verifyPassword('timing-guard', TIMING_GUARD_HASH);
+    throw httpError(400, '验证码不正确或已过期，请重新获取');
+  }
+  verifyEmailCode({ email, purpose: 'reset', code, userId: row.id });
+  db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
+    .run(hashPassword(newPassword), row.id);
+  const fresh = findUserSecurityById.get(row.id);
+  setAuthCookie(res, signToken(fresh));
+  res.json({ ok: true, user: publicUser(fresh) });
+}));
+
+// 桌面本地版专用：本机直接重置密码（账号只在本机，无需邮箱）。网页版不开启，返回 404
+app.post('/api/auth/local-reset-password', resetLimiter, (req, res, next) => {
+  try {
+    if (!keySettingsEnabled) throw httpError(404, '当前版本不支持本机重置密码');
+    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+    const username = String(req.body?.username ?? '').trim();
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!username) throw httpError(400, '请输入用户名');
+    if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
+    const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    if (!row) throw httpError(400, '用户名不存在');
+    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
+      .run(hashPassword(newPassword), row.id);
+    const fresh = findUserSecurityById.get(row.id);
+    setAuthCookie(res, signToken(fresh));
+    res.json({ ok: true, user: publicUser(fresh) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const row = currentUser(req);
+  res.json({ user: row ? publicUser(row) : null });
+});
+
+// 当前用户的存储容量（已用 / 配额 / 剩余 / 照片数）
+app.get('/api/account/storage', authRequired, (req, res) => {
+  res.json(storagePayload(req.user.id));
+});
+
+// 账号安全状态：登录邮箱与是否支持邮箱功能
+app.get('/api/account/security', authRequired, (req, res) => {
+  res.json({ email: req.user.email || '', hasEmail: Boolean(req.user.email), emailEnabled: config.emailEnabled });
+});
+
+// 更换登录邮箱：先向新邮箱发验证码
+app.post('/api/account/email-code', authRequired, emailCodeLimiter, asyncRoute(async (req, res) => {
+  if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+  if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱更换');
+  const email = normalizeEmail(req.body?.email);
+  if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+  if (email === (req.user.email || '')) throw httpError(400, '新邮箱与当前登录邮箱相同');
+  const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, req.user.id);
+  if (other) throw httpError(409, '该邮箱已被其他账号使用');
+  await sendCodeToEmail(email, 'bind', req.user.id);
+  res.json({ ok: true, cooldown: 60, expiresIn: 600 });
+}));
+
+// 更换登录邮箱：校验验证码后写入
+app.post('/api/account/email', bindLimiter, authRequired, (req, res, next) => {
+  try {
+    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+    if (!config.emailEnabled) throw httpError(503, '当前版本未开启邮箱更换');
+    const email = normalizeEmail(req.body?.email);
+    const code = String(req.body?.code ?? '').trim();
+    if (!isValidEmail(email)) throw httpError(400, '请输入正确的邮箱地址');
+    if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
+    if (email === (req.user.email || '')) throw httpError(400, '新邮箱与当前登录邮箱相同');
+    const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, req.user.id);
+    if (other) throw httpError(409, '该邮箱已被其他账号使用');
+
+    verifyEmailCode({ email, purpose: 'bind', code, userId: req.user.id });
+    // 网页版账号的登录名就是邮箱，换邮箱时同步更新 username，旧邮箱无法再登录
+    try {
+      db.prepare('UPDATE users SET username = ?, email = ? WHERE id = ?').run(email, email, req.user.id);
+    } catch (e) {
+      if (String(e?.message || '').includes('UNIQUE')) throw httpError(409, '该邮箱已被其他账号使用');
+      throw e;
+    }
+    const fresh = findUserSecurityById.get(req.user.id);
+    res.json({ ok: true, user: publicUser(fresh) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 修改密码：校验当前密码；成功后递增 token_version 使其他设备上的旧登录失效，并为当前会话签发新 Cookie
+app.post('/api/account/password', passwordLimiter, authRequired, (req, res, next) => {
+  try {
+    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!currentPassword) throw httpError(400, '请输入当前密码');
+    if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
+    const row = db.prepare('SELECT password_hash, token_version FROM users WHERE id = ?').get(req.user.id);
+    if (!row || !verifyPassword(currentPassword, row.password_hash)) throw httpError(400, '当前密码不正确');
+    if (verifyPassword(newPassword, row.password_hash)) throw httpError(400, '新密码不能与当前密码相同');
+    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
+      .run(hashPassword(newPassword), req.user.id);
+    const fresh = findUserSecurityById.get(req.user.id);
+    setAuthCookie(res, signToken(fresh));
+    res.json({ ok: true, user: publicUser(fresh) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* footprints                                                          */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/footprints', authRequired, (req, res) => {
+  const rows = db.prepare('SELECT * FROM footprints WHERE user_id = ? ORDER BY visit_date DESC, id DESC').all(req.user.id);
+  const photoRows = db.prepare(
+    `SELECT p.* FROM photos p JOIN footprints f ON f.id = p.footprint_id
+     WHERE f.user_id = ? ORDER BY p.sort_order ASC, p.id ASC`,
+  ).all(req.user.id);
+  const byFootprint = new Map();
+  for (const p of photoRows) {
+    if (!byFootprint.has(p.footprint_id)) byFootprint.set(p.footprint_id, []);
+    byFootprint.get(p.footprint_id).push(p);
+  }
+  res.json({ footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
+});
+
+app.post('/api/footprints', authRequired, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
+  let files = { photos: [], thumbs: [] };
+  let committed = false;
+  try {
+    files = pickFiles(req);
+    const data = validateFootprintBody(req.body);
+    const addBytes = uploadedBytes(files);
+    const ts = nowIso();
+    let id;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // 配额检查放在事务内，避免并发上传同时通过检查导致超额
+      assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
+      const info = db.prepare(
+        `INSERT INTO footprints (user_id, title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(req.user.id, data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
+      id = Number(info.lastInsertRowid);
+      insertPhotos(id, 0, files, ts);
+      db.exec('COMMIT');
+      committed = true;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    res.status(201).json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
+  } catch (err) {
+    if (!committed) removeUploadedFiles([...files.photos, ...files.thumbs]);
+    next(err);
+  }
+});
+
+app.put('/api/footprints/:id', authRequired, uploadPhotos.fields(UPLOAD_FIELDS), (req, res, next) => {
+  let files = { photos: [], thumbs: [] };
+  let committed = false;
+  try {
+    files = pickFiles(req);
+    const id = Number(req.params.id);
+    const existing = Number.isFinite(id) ? db.prepare('SELECT * FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
+    if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
+
+    const data = validateFootprintBody(req.body, { defaultInRoute: existing.in_route !== 0 });
+
+    // 要删除的旧照片
+    let removeIds = [];
+    try {
+      const parsed = JSON.parse(req.body.removePhotoIds || '[]');
+      if (Array.isArray(parsed)) removeIds = parsed.map(Number).filter(Number.isFinite).slice(0, 200);
+    } catch {
+      removeIds = [];
+    }
+    const toDelete = removeIds.length
+      ? db.prepare(`SELECT * FROM photos WHERE footprint_id = ? AND id IN (${removeIds.map(() => '?').join(',')})`).all(id, ...removeIds)
+      : [];
+    const deleteIds = new Set(toDelete.map((p) => p.id));
+
+    // 校验照片总数：保留的旧照片 + 新上传 ≤ 10
+    const currentPhotos = photosOfFootprint(id);
+    const keptCount = currentPhotos.filter((p) => !deleteIds.has(p.id)).length;
+    if (keptCount + files.photos.length > MAX_PHOTO_TOTAL) {
+      throw httpError(400, `一条足迹最多保留 ${MAX_PHOTO_TOTAL} 张照片，请先移除部分已有照片`);
+    }
+
+    const ts = nowIso();
+    const addBytes = uploadedBytes(files);
+    // 本次编辑会删掉的旧照片所占空间，可以从配额中扣回
+    const freedBytes = toDelete.reduce((sum, p) => sum + (p.size_bytes || 0) + (p.thumb_size_bytes || 0), 0);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const currentUsed = storageUsage(req.user.id).usedBytes;
+      assertQuota(Math.max(0, currentUsed - freedBytes), addBytes);
+      db.prepare(
+        `UPDATE footprints SET title = ?, address = ?, city = ?, province = ?, lat = ?, lng = ?, category = ?, visit_date = ?, notes = ?, in_route = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+      ).run(data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, id, req.user.id);
+
+      if (toDelete.length) {
+        db.prepare(`DELETE FROM photos WHERE id IN (${toDelete.map(() => '?').join(',')})`).run(...toDelete.map((p) => p.id));
+      }
+      const remaining = photosOfFootprint(id);
+      const nextOrder = remaining.reduce((max, p) => Math.max(max, p.sort_order), -1) + 1;
+      insertPhotos(id, nextOrder, files, ts);
+      db.exec('COMMIT');
+      committed = true;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    removePhotoFiles(toDelete);
+    res.json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
+  } catch (err) {
+    if (!committed) removeUploadedFiles([...files.photos, ...files.thumbs]);
+    next(err);
+  }
+});
+
+// 单条足迹：加入 / 移出旅行连线
+app.patch('/api/footprints/:id/route', authRequired, (req, res, next) => {
+  try {
+    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+    const id = Number(req.params.id);
+    const inRoute = req.body?.inRoute;
+    if (!Number.isFinite(id) || typeof inRoute !== 'boolean') throw httpError(400, '参数不正确');
+    const existing = db.prepare('SELECT id FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id);
+    if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
+    db.prepare('UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .run(inRoute ? 1 : 0, nowIso(), id, req.user.id);
+    res.json({ footprint: getFootprintForUser(id, req.user.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 批量保存连线选择：传入要参与连线的足迹 id 列表，其余全部移出连线
+app.put('/api/route', authRequired, (req, res, next) => {
+  try {
+    if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
+    const raw = req.body?.footprintIds;
+    if (!Array.isArray(raw) || raw.length > 1000) throw httpError(400, '参数不正确');
+    const ids = [...new Set(raw.map(Number))];
+    if (!ids.every((id) => Number.isInteger(id) && id > 0)) throw httpError(400, '参数不正确');
+    const ownedRows = db.prepare('SELECT id, in_route FROM footprints WHERE user_id = ?').all(req.user.id);
+    const owned = new Set(ownedRows.map((r) => r.id));
+    if (ids.some((id) => !owned.has(id))) throw httpError(400, '包含不存在的足迹');
+    const wanted = new Set(ids);
+    const ts = nowIso();
+    const update = db.prepare('UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND user_id = ?');
+    let changed = 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of ownedRows) {
+        const nextVal = wanted.has(row.id) ? 1 : 0;
+        if ((row.in_route ? 1 : 0) !== nextVal) {
+          update.run(nextVal, ts, row.id, req.user.id);
+          changed += 1;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    res.json({ ok: true, footprintIds: ids, changed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/footprints/:id', authRequired, (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = Number.isFinite(id) ? db.prepare('SELECT id FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
+    if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
+    const photos = photosOfFootprint(id);
+    db.prepare('DELETE FROM footprints WHERE id = ? AND user_id = ?').run(id, req.user.id);
+    removePhotoFiles(photos);
+    res.json({ ok: true, storage: storagePayload(req.user.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* place search proxy                                                  */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/search', searchLimiter, asyncRoute(async (req, res) => {
+  const q = String(req.query.q ?? '').trim().slice(0, 60);
+  if (!q) return res.json({ results: [], provider: searchProvider() });
+  const cacheKey = q.toLowerCase();
+  const cached = searchCache.get(cacheKey);
+  if (cached) return res.json(cached);
+  try {
+    const results = await searchPlaces(q);
+    const payload = { results, provider: searchProvider() };
+    searchCache.set(cacheKey, payload);
+    res.json(payload);
+  } catch (err) {
+    const aborted = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    res.status(502).json({ error: aborted ? '搜索超时，请稍后再试' : (err.message || '搜索服务暂时不可用') });
+  }
+}));
+
+app.get('/api/reverse', authRequired, reverseLimiter, asyncRoute(async (req, res) => {
+  const lng = Number(req.query.lng);
+  const lat = Number(req.query.lat);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) throw httpError(400, '坐标无效');
+  if (!getAmapKey()) return res.json({ result: null });
+  const cacheKey = `${lng.toFixed(5)},${lat.toFixed(5)}`;
+  const cached = reverseCache.get(cacheKey);
+  if (cached !== undefined) return res.json(cached);
+  try {
+    const payload = { result: await reverseGeocode(lng, lat) };
+    if (payload.result) reverseCache.set(cacheKey, payload);
+    res.json(payload);
+  } catch {
+    res.json({ result: null });
+  }
+}));
+
+/* ------------------------------------------------------------------ */
+/* static files                                                        */
+/* ------------------------------------------------------------------ */
+
+// 上传文件名为随机串，内容不会被覆盖 → 可以放心长缓存
+app.use('/uploads', express.static(config.uploadsDir, {
+  maxAge: '30d',
+  immutable: true,
+  index: false,
+}));
+app.use('/uploads', (req, res) => res.status(404).json({ error: '文件不存在' }));
+
+const distIndex = path.join(config.clientDist, 'index.html');
+if (fs.existsSync(distIndex)) {
+  app.use(express.static(config.clientDist, {
+    index: false,
+    setHeaders(res, filePath) {
+      // 带内容哈希的构建产物长期缓存，index.html / favicon 等每次协商
+      if (/[\\/]assets[\\/]/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      else res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(distIndex);
+  });
+}
+
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
+
+/* ------------------------------------------------------------------ */
+/* error handler                                                       */
+/* ------------------------------------------------------------------ */
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  let status = err.status || 500;
+  let message = err.message || '服务器开小差了';
+
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    status = 413;
+    message = '单张照片不能超过 10MB，请压缩后重试';
+  } else if (err.code === 'LIMIT_FILE_COUNT') {
+    status = 400;
+    message = '一次最多上传 10 张照片';
+  } else if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+    status = 400;
+    message = '上传的照片数量或字段不正确';
+  } else if (err.type === 'entity.too.large') {
+    status = 413;
+    message = '提交的内容过大';
+  } else if (err.type === 'entity.parse.failed') {
+    status = 400;
+    message = '请求数据格式不正确';
+  } else if (!err.status) {
+    console.error('[error]', err);
+    if (status >= 500) message = '服务器开小差了，请稍后再试';
+  }
+
+  if (err.retryAfter) res.setHeader('Retry-After', String(err.retryAfter));
+  res.status(status).json({ error: message });
+});
+
+app.listen(config.port, config.host, () => {
+  console.log(`漫迹服务已启动: http://localhost:${config.port}`);
+  console.log(`地点搜索数据源: ${searchProvider() === 'amap' ? '高德 Web 服务' : 'Photon（未配置 AMAP_KEY，使用免 Key 回退）'}`);
+  console.log(`邮箱验证码: ${config.emailEnabled ? '已开启（SMTP）' : (config.emailTestSink ? '测试写入模式' : '未开启（本地版本机账号 / 网页版未配置 SMTP）')}`);
+});

@@ -1,0 +1,109 @@
+# 漫迹 · 本地版（Windows 桌面端）
+
+把「漫迹」装进自己的电脑：**所有数据（账号、足迹、文字、照片）只保存在本机**，不经过任何服务器。
+与网页版共用同一套前端（Vue3 + Leaflet）和后端（Express + SQLite），由 Electron 打包成 Windows 桌面程序。
+
+## 给使用者的说明
+
+- 双击 exe 即可运行：不需要安装 Node、数据库、浏览器，也不用配置环境变量或 `.env`。
+- 系统要求：Windows 10/11 64 位，联网（加载高德地图瓦片与地点搜索）。
+- 首次运行如出现「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」（未购买代码签名证书时的正常提示）。
+- 启动后先注册一个本地账号（用户名 + 密码），用于登录和隔离数据；账号也只存在这台电脑上，不需要邮箱，本地版不会连接邮件服务器或网页版账号体系。
+- **账号与安全**：点击右上角头像 →「账号与安全」，可修改密码，并查看本地账号说明；忘记密码时，在登录页点「忘记密码？」即可直接在本机重置该账号密码并自动登录。修改或重置密码后，该账号之前的旧登录凭证会失效（桌面端只有本机一个登录会话）。
+- **自由连线**：点地图左下角「连线」右侧滑杆按钮，可勾选哪些足迹参与连线（按访问日期从早到晚依次连接，至少 2 站）；详情面板和编辑表单里也能单独加入 / 移出连线。
+- **旅行统计口径**：到访城市 / 到访省份按去重统计；按类型按足迹条数统计，原「城市」分类显示为「城市打卡」，避免混淆。
+- 数据位置：**安装版** `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片 + `data\settings.json` 自己的高德 Key）。
+  - 换电脑或备份时，把整个 `%APPDATA%\Manji` 文件夹拷走即可。
+- 本地版与网页版数据互不相通；默认内置了高德 Web 服务 Key，搜索开箱可用。
+- **高德 Key 提醒与设置**：未填写自己的 Key 时，首次启动会弹出一次「正在使用默认高德 Key」提醒——默认 Key 是站长提供的公共额度，使用人数多时可能出现额度不足，地点搜索或地址解析会失败。可点「去填写自己的 Key」粘贴自己免费申请的高德「Web 服务」Key（保存在本机数据目录的 `settings.json`，不会上传）；也可点「暂不设置，继续使用」。之后可随时点右上角齿轮进入「设置」修改，或点「清除，改用默认」回退。Key 保存前服务端会实际调用一次高德接口校验，无效会提示原因。
+
+## 目录说明
+
+```
+desktop/
+├─ main.mjs                Electron 主进程：确定数据目录、启动内置后端（127.0.0.1 随机端口）、创建窗口
+├─ package.json            依赖、脚本、electron-builder 打包配置
+├─ build/icon.ico          桌面图标（由 scripts/make-icon.mjs 从站点 favicon.svg 生成）
+├─ scripts/
+│  ├─ sync.mjs             把 ../server/src 与 ../client/dist 同步到本目录（打包/运行时使用）
+│  ├─ make-icon.mjs        用无头 Edge 渲染 favicon.svg → 256px PNG → icon.ico
+│  ├─ smoke.mjs            Electron 真机冒烟测试（CDP）：界面/本地注册/带图创建/落盘/改密/本机重置/托盘
+│  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
+├─ server/                 ← 同步生成，勿手改
+├─ client/                 ← 同步生成，勿手改
+└─ release/                打包产物（Manji-1.0.11-Setup.exe 安装包）
+```
+
+## 开发与打包
+
+前端或后端改动后，先在仓库根目录构建前端，再同步进桌面端：
+
+```powershell
+# 仓库根目录
+npm --prefix client run build
+
+# desktop 目录
+cd desktop
+npm install                 # 首次
+npm start                   # 同步 + 开发运行（Electron 窗口）
+
+# 打包 Windows 产物（只生成 NSIS 安装包）
+$env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+$env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+npm run dist
+# 产物：release/Manji-1.0.11-Setup.exe（约 108 MB）
+```
+
+> 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。
+> 若 `npm install` 后 `node_modules\electron\dist` 不存在，执行：`node node_modules\electron\install.js`（同样需要 `ELECTRON_MIRROR`）。
+> 开源仓库不包含默认高德 Key：本机打包若希望内置默认 Key，请在 `desktop/default-key.txt` 写入自己的高德 Web 服务 Key（已 gitignore，不会提交），或设置环境变量 `DEFAULT_AMAP_KEY`；未提供时用户仍可在设置里填写自己的 Key。
+
+常用脚本：
+
+| 命令 | 作用 |
+|---|---|
+| `npm run sync` | 把仓库根目录的后端源码与前端构建产物同步到 `desktop/` |
+| `npm start` | 同步并以开发模式启动 Electron |
+| `npm run dist` | 同步并打出当前版本的安装包（不上传） |
+| `npm run release:win` | 发布新版本：自增版本号 → 构建前端 → 打包 → 上传服务器 → 校验线上 `latest.yml`（默认 patch +1，可加 `-- minor` / `-- 1.2.0`） |
+| `npm run icon` | 重新生成 `build/icon.ico` |
+| `node scripts/smoke.mjs` | 开发目录冒烟测试（临时数据目录，不污染真实数据） |
+| `node scripts/web-ui-check.mjs` | 网页版邮箱流程界面测试（自动起临时 Web 服务，不真正发信） |
+| `node scripts/update-smoke.mjs` | 自动更新链路测试（旧版本 exe 检测并下载线上新版本，不执行安装） |
+
+## 自动更新与发布
+
+- 更新源：`https://map.yingzhengyu.cn/download/manji/`（服务器目录 `/opt/shanhaiji/downloads/manji/`，nginx 只开放本项目该路径）。
+- 客户端使用 `electron-updater`（generic provider）：启动 4 秒后静默检查一次，之后每 4 小时检查一次；有新版自动后台下载并校验 sha512，下载完成后页面底部出现「新版本已就绪 · 重启并更新」提示条，用户菜单里也可手动「检查更新」；退出应用时也会自动安装已下载的更新。
+- 发布命令（在 `desktop` 目录）：`npm run release:win`（默认 patch 版本 +1）或 `npm run release:win -- 1.2.0`。脚本会先传安装包与 `.blockmap`，最后替换 `latest.yml`，并自动保留服务器上最新 2 个安装包。
+- 部署密钥默认取 `~/Desktop/serve/javaAgentKey.pem`，可用 `MANJI_DEPLOY_KEY` 覆盖；`MANJI_DEPLOY_HOST` 可覆盖服务器地址；`--skip-upload` 只本地打包不上传。
+- 用户数据在 `%APPDATA%\Manji\`，更新安装包不会改动数据目录。
+- 说明：首次从旧版本更新时客户端没有旧安装包缓存，会整包下载（约 108MB）；后续更新在缓存命中时可走差分下载。
+
+冒烟测试也支持针对打包产物（使用临时数据目录，不污染真实数据）：
+
+```powershell
+$env:MANJI_SMOKE_EXE = "release\win-unpacked\漫迹.exe"; $env:MANJI_SMOKE_DATA_DIR = "$env:TEMP\manji-test"; node scripts/smoke.mjs
+```
+
+## 运行机制
+
+1. 主进程确定数据目录（`%APPDATA%\Manji\`，可用 `MANJI_DATA_DIR` 覆盖），写入环境变量 `DATA_DIR` / `UPLOADS_DIR`。
+2. 取一个本机空闲端口，设置 `HOST=127.0.0.1`、`PORT=<port>`、`COOKIE_SECURE=false`、`NODE_ENV=production`，通过 `import()` 在当前 Electron 进程内启动 `server/src/index.js`（Electron 45 内置 Node 24，自带 `node:sqlite`，无需原生编译）。
+3. 等待 `/api/health` 就绪后创建窗口加载 `http://127.0.0.1:<port>/`；站外链接交给系统浏览器，只允许停留在本地站点。
+4. 单实例锁：重复双击 exe 会聚焦已有窗口，避免多开读写同一个数据库。
+
+内置配置与可选覆盖：
+
+- 桌面本地版强制关闭邮箱验证码（`ALLOW_KEY_SETTINGS=1` 时 `emailEnabled=false`），发件授权码只配置在网页服务器 `.env`，不会打包进 exe。
+- 高德 Key：`main.mjs` 中 `DEFAULT_AMAP_KEY` 为默认内置；运行前设置环境变量 `AMAP_KEY` 可覆盖（此时视为用户自己的 Key，不弹默认 Key 提醒）。用户也可在应用内设置自己的 Key：后端仅在 `ALLOW_KEY_SETTINGS=1`（桌面版设置）时开放 `GET/POST /api/settings/amap`，保存到 `DATA_DIR/settings.json`（权限 600）；用户 Key 优先于内置默认 Key，未填写时回退默认并在启动时弹窗提醒额度有限。网页版未设置该环境变量，接口返回 404，行为不变。
+- `MANJI_DATA_DIR`：覆盖数据根目录（自动化测试用）；`MANJI_DEBUG_PORT`：打开 CDP 调试端口；`MANJI_DEVTOOLS=1`：自动打开开发者工具。
+- 打包版前端资源在 `resources/app.asar` 内；SQLite 数据库与照片在 asar 之外的用户目录，升级/重装 exe 不会丢数据。
+
+## 已知限制
+
+- 未购买代码签名证书，SmartScreen / 个别杀毒软件可能提示未知发布者。
+- 数据仅保存在本机，多设备之间不同步；网页版与本地版数据也互不相通（导出/导入数据包功能后续再加）。
+- 需要联网访问高德底图与搜索接口；离线时地图无法加载。
+- 目前只打了 Windows x64（未构建 macOS / Linux）。

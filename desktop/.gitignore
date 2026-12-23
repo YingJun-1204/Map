@@ -1,0 +1,7 @@
+node_modules/
+release/
+# 由 scripts/sync.mjs 从仓库根目录同步生成
+server/
+client/
+# 图标生成的中间文件
+build/icon.png

@@ -1,0 +1,434 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import L from 'leaflet';
+import 'leaflet.markercluster';
+import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
+
+const props = defineProps({
+  footprints: { type: Array, default: () => [] },
+  selectedId: { type: Number, default: null },
+  mapStyle: { type: String, default: 'vector' },
+  showRoute: { type: Boolean, default: true },
+  addMode: { type: Boolean, default: false },
+  tempPin: { type: Object, default: null }, // { lng, lat, name, address, city, province, category, source?, scope?, ... }
+  flyTarget: { type: Object, default: null }, // { lng, lat, zoom, keepZoom, padLeft, padRight, ts }
+});
+
+const emit = defineEmits(['select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close']);
+
+const MIN_ZOOM = 3;
+const MAX_ZOOM = 18;
+
+const el = ref(null);
+const zoomLevel = ref(4.6);
+const zoomPercent = computed(() => {
+  const pct = ((zoomLevel.value - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
+  return `${Math.min(100, Math.max(0, pct))}%`;
+});
+
+let map = null;
+const tileLayers = {}; // 标准/卫星两个瓦片层各保留一份，切换时不重新创建、切回可复用缓存
+let clusterGroup = null;
+let routeCasing = null;
+let routeLine = null;
+let tempMarker = null;
+let meMarker = null;
+let meCircle = null;
+const markers = new Map(); // id → L.Marker
+const markerSig = new Map(); // id → 标记内容签名（照片/类型/坐标），没变就不重建
+const fpById = new Map(); // id → footprint 对象
+let routeSig = '';
+let appliedSelectedId = props.selectedId ?? null; // 当前已应用到标记上的选中项，避免每次全量遍历
+
+// 高德栅格瓦片（GCJ-02）：标准矢量 / 卫星影像，无需 Key
+const TILE_URLS = {
+  vector: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',
+  satellite: 'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
+};
+
+function setTiles(style) {
+  if (!map) return;
+  const key = style === 'satellite' ? 'satellite' : 'vector';
+  for (const [k, layer] of Object.entries(tileLayers)) {
+    if (k !== key && map.hasLayer(layer)) map.removeLayer(layer);
+  }
+  if (!tileLayers[key]) {
+    tileLayers[key] = L.tileLayer(TILE_URLS[key], {
+      subdomains: '1234',
+      minZoom: MIN_ZOOM,
+      maxZoom: MAX_ZOOM,
+      className: 'amap-tiles',
+      updateWhenZooming: false,
+      keepBuffer: 3,
+    });
+  }
+  if (!map.hasLayer(tileLayers[key])) tileLayers[key].addTo(map);
+}
+
+/* ---------------------------- markers ---------------------------- */
+
+function iconFor(fp, selected = fp.id === props.selectedId) {
+  const meta = categoryMeta(fp.category);
+  const first = fp.photos?.[0];
+  // 标记用缩略图（~25KB），没有缩略图时回退原图
+  const photo = first?.thumbUrl || first?.url;
+  const inner = photo
+    ? `<div class="fp-pin-photo"><img src="${escapeHtml(photo)}" alt="" draggable="false" decoding="async" /></div>`
+    : `<div class="fp-pin-dot" style="background:${meta.color}"><span>${meta.emoji}</span></div>`;
+  const html = `<div class="fp-pin ${photo ? 'has-photo' : 'no-photo'}${selected ? ' is-selected' : ''}" style="--pin-color:${meta.color}">${inner}<div class="fp-pin-tip"></div></div>`;
+  return L.divIcon({ className: 'fp-marker', html, iconSize: [48, 56], iconAnchor: [24, 54] });
+}
+
+const sigOf = (fp) => `${fp.lat},${fp.lng}|${fp.category}|${fp.photos?.[0]?.thumbUrl || fp.photos?.[0]?.url || ''}`;
+
+/** 增量同步标记：只为新增 / 内容有变化的足迹创建标记，其余保留原实例 */
+function syncMarkers() {
+  if (!clusterGroup) return;
+  const previewId = props.tempPin?.footprintId ?? null; // 新建足迹预览期间由预览标记代替原标记，避免重叠
+  const nextIds = new Set();
+  const toAdd = [];
+  for (const fp of props.footprints) {
+    if (!Number.isFinite(fp.lat) || !Number.isFinite(fp.lng)) continue;
+    if (fp.id === previewId) {
+      const oldPreview = markers.get(fp.id);
+      if (oldPreview) clusterGroup.removeLayer(oldPreview);
+      markers.delete(fp.id);
+      markerSig.delete(fp.id);
+      fpById.delete(fp.id);
+      continue;
+    }
+    nextIds.add(fp.id);
+    fpById.set(fp.id, fp);
+    const sig = sigOf(fp);
+    if (markerSig.get(fp.id) === sig && markers.has(fp.id)) continue;
+    const old = markers.get(fp.id);
+    if (old) clusterGroup.removeLayer(old);
+    const marker = L.marker([fp.lat, fp.lng], {
+      icon: iconFor(fp),
+      riseOnHover: true,
+      zIndexOffset: fp.id === props.selectedId ? 1000 : 0,
+    });
+    marker.on('click', () => emit('select', fp.id));
+    markers.set(fp.id, marker);
+    markerSig.set(fp.id, sig);
+    toAdd.push(marker);
+  }
+  for (const [id, marker] of [...markers]) {
+    if (nextIds.has(id)) continue;
+    clusterGroup.removeLayer(marker);
+    markers.delete(id);
+    markerSig.delete(id);
+    fpById.delete(id);
+  }
+  if (toAdd.length) clusterGroup.addLayers(toAdd);
+}
+
+function updateSelection() {
+  const nextId = props.selectedId ?? null;
+  const prevId = appliedSelectedId;
+  appliedSelectedId = nextId;
+  if (prevId === nextId) return;
+  // 只需更新「上一次选中」与「当前选中」两个标记（O(1)），不必遍历全部足迹
+  for (const id of new Set([prevId, nextId])) {
+    if (id == null) continue;
+    const marker = markers.get(id);
+    const fp = fpById.get(id);
+    if (!marker || !fp) continue;
+    const selected = id === nextId;
+    const pin = marker.getElement()?.querySelector('.fp-pin');
+    if (pin) {
+      pin.classList.toggle('is-selected', selected);
+    } else {
+      // 标记还在聚合簇里，DOM 不存在，直接更新图标，等散开时就是选中态
+      marker.setIcon(iconFor(fp, selected));
+    }
+    marker.setZIndexOffset(selected ? 1000 : 0);
+  }
+}
+
+/* ----------------------------- route ----------------------------- */
+
+function renderRoute() {
+  if (!map) return;
+  const pts = props.showRoute
+    ? [...props.footprints]
+      .filter((f) => f.inRoute !== false && Number.isFinite(f.lat) && Number.isFinite(f.lng) && f.visitDate)
+      .sort((a, b) => (a.visitDate === b.visitDate ? a.id - b.id : a.visitDate.localeCompare(b.visitDate)))
+      .map((f) => [f.lat, f.lng])
+    : [];
+  const sig = pts.length < 2 ? '' : pts.map((p) => p.join(',')).join(';');
+  if (sig === routeSig) return; // 点集没变，不重绘折线
+  routeSig = sig;
+  if (routeCasing) { map.removeLayer(routeCasing); routeCasing = null; }
+  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+  if (!sig) return;
+
+  routeCasing = L.polyline(pts, {
+    weight: 7, opacity: 0.7, color: '#ffffff', lineCap: 'round', lineJoin: 'round', className: 'journey-casing', interactive: false,
+  }).addTo(map);
+  routeLine = L.polyline(pts, {
+    weight: 3.5, opacity: 0.95, color: '#d9703f', dashArray: '1 10', lineCap: 'round', lineJoin: 'round', className: 'journey-line', interactive: false,
+  }).addTo(map);
+}
+
+/* --------------------------- temp search pin --------------------------- */
+
+function renderTempPin() {
+  if (!map) return;
+  if (tempMarker) { map.removeLayer(tempMarker); tempMarker = null; }
+  const tp = props.tempPin;
+  if (!tp) return;
+
+  const isCreated = tp.footprintId != null; // 新建足迹预览（使用足迹自己的标记样式）
+  if (isCreated) {
+    const fp = props.footprints.find((f) => f.id === tp.footprintId);
+    if (fp) {
+      tempMarker = L.marker([tp.lat, tp.lng], {
+        icon: iconFor(fp, false),
+        zIndexOffset: 2000,
+      });
+    }
+  }
+  if (!tempMarker) {
+    const html = '<div class="search-pin"><div class="sp-ring"></div><div class="sp-body">＋</div></div>';
+    tempMarker = L.marker([tp.lat, tp.lng], {
+      icon: L.divIcon({ className: 'search-marker', html, iconSize: [44, 52], iconAnchor: [22, 50] }),
+      zIndexOffset: 2000,
+    });
+  }
+  const isLoading = Boolean(tp.loading);
+  const isMapDraft = tp.source === 'map';
+  const metaParts = [];
+  if (!isLoading) {
+    if (tp.category) metaParts.push(`<span class="tmp-popup-tag">${escapeHtml(categoryMeta(tp.category).label || tp.category)}</span>`);
+    // 地图标点的地址已含省市区，不再重复展示 region
+    const region = isMapDraft ? '' : [tp.province, tp.city].filter((v) => v && v !== tp.name).join(' · ');
+    if (region) metaParts.push(`<span class="tmp-popup-region">${escapeHtml(region)}</span>`);
+    if (tp.visitDate) metaParts.push(`<span class="tmp-popup-date">${escapeHtml(tp.visitDate)}</span>`);
+    const coords = `${Number(tp.lat).toFixed(4)}, ${Number(tp.lng).toFixed(4)}`;
+    metaParts.push(`<span class="tmp-popup-coord" title="经纬度（GCJ-02）">${coords}</span>`);
+  }
+  let actions = '';
+  if (!isLoading) {
+    if (isCreated) {
+      actions = `<button type="button" class="tmp-popup-btn ghost tmp-popup-close">关闭</button>
+                 <button type="button" class="tmp-popup-btn tmp-popup-detail">查看详情</button>`;
+    } else if (isMapDraft) {
+      actions = tp.canRefine
+        ? `<button type="button" class="tmp-popup-btn ghost tmp-popup-refine">放大看精确位置</button>
+           <button type="button" class="tmp-popup-btn tmp-popup-add">${escapeHtml(tp.confirmLabel || '按当前尺度记录')}</button>`
+        : `<button type="button" class="tmp-popup-btn ghost tmp-popup-close">关闭</button>
+           <button type="button" class="tmp-popup-btn tmp-popup-add">${escapeHtml(tp.confirmLabel || '在这里添加足迹')}</button>`;
+    } else {
+      actions = `<button type="button" class="tmp-popup-btn ghost tmp-popup-detail">查看详情</button>
+                 <button type="button" class="tmp-popup-btn tmp-popup-add">在这里添加足迹</button>`;
+    }
+  }
+  const title = isLoading ? '正在识别位置…' : (tp.name || '这里');
+  const popupHtml = `<div class="tmp-popup${isMapDraft ? ' tmp-popup-map' : ''}"${tp.scope ? ` data-scope="${escapeHtml(tp.scope)}"` : ''}>
+      <div class="tmp-popup-title">${escapeHtml(title)}</div>
+      ${!isLoading && tp.address ? `<div class="tmp-popup-addr">${escapeHtml(tp.address)}</div>` : ''}
+      ${!isLoading && tp.scopeHint ? `<div class="tmp-popup-hint">${escapeHtml(tp.scopeHint)}</div>` : ''}
+      ${metaParts.length ? `<div class="tmp-popup-meta">${metaParts.join('')}</div>` : ''}
+      ${actions ? `<div class="tmp-popup-actions">${actions}</div>` : ''}
+    </div>`;
+  tempMarker.bindPopup(popupHtml, {
+    closeButton: false,
+    offset: L.point(0, isCreated ? -50 : -46),
+    autoPanPadding: [30, 100],
+    minWidth: 226,
+    maxWidth: 292,
+  });
+  tempMarker.on('popupopen', (e) => {
+    const root = e.popup.getElement();
+    const detailBtn = root?.querySelector('.tmp-popup-detail');
+    const addBtn = root?.querySelector('.tmp-popup-add');
+    const refineBtn = root?.querySelector('.tmp-popup-refine');
+    const closeBtn = root?.querySelector('.tmp-popup-close');
+    if (detailBtn && !detailBtn.dataset.bound) {
+      detailBtn.dataset.bound = '1';
+      detailBtn.addEventListener('click', () => emit('temp-detail'));
+    }
+    if (addBtn && !addBtn.dataset.bound) {
+      addBtn.dataset.bound = '1';
+      addBtn.addEventListener('click', () => {
+        emit('temp-confirm');
+        map.closePopup();
+      });
+    }
+    if (refineBtn && !refineBtn.dataset.bound) {
+      refineBtn.dataset.bound = '1';
+      refineBtn.addEventListener('click', () => emit('temp-refine'));
+    }
+    if (closeBtn && !closeBtn.dataset.bound) {
+      closeBtn.dataset.bound = '1';
+      closeBtn.addEventListener('click', () => {
+        emit('temp-close');
+        map.closePopup();
+      });
+    }
+  });
+  tempMarker.addTo(map);
+  tempMarker.openPopup();
+}
+
+/* ----------------------------- flying ----------------------------- */
+
+function flyToTarget(t) {
+  if (!t || !map) return;
+  const zoom = t.keepZoom ? map.getZoom() : (t.zoom != null ? t.zoom : Math.min(Math.max(map.getZoom(), 14), 16));
+  const opts = { duration: 0.9 };
+  if (t.padLeft) opts.paddingTopLeft = L.point(t.padLeft, 96);
+  if (t.padBottom) opts.paddingBottomRight = L.point(t.padRight || 0, t.padBottom);
+  else if (t.padRight) opts.paddingBottomRight = L.point(t.padRight, 60);
+  map.flyTo([t.lat, t.lng], zoom, opts);
+}
+
+/* ----------------------------- zoom slider ----------------------------- */
+
+function syncZoom() {
+  if (map) zoomLevel.value = map.getZoom();
+}
+
+function setZoom(z) {
+  if (!map) return;
+  const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 4) / 4));
+  if (Math.abs(next - map.getZoom()) < 0.01) return;
+  map.setZoom(next, { animate: true });
+  zoomLevel.value = next;
+}
+
+function onZoomInput(e) {
+  setZoom(Number(e.target.value));
+}
+
+function zoomBy(delta) {
+  if (!map) return;
+  setZoom(map.getZoom() + delta);
+}
+
+/* ----------------------------- locate ----------------------------- */
+
+function locateUser() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('当前浏览器不支持定位'));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const [lng, lat] = wgs84ToGcj02(pos.coords.longitude, pos.coords.latitude);
+        if (meCircle) map.removeLayer(meCircle);
+        if (meMarker) map.removeLayer(meMarker);
+        meCircle = L.circle([lat, lng], {
+          radius: Math.min(Math.max(pos.coords.accuracy || 60, 30), 500),
+          color: '#2f7f78', weight: 1, fillColor: '#2f7f78', fillOpacity: 0.12, interactive: false,
+        }).addTo(map);
+        meMarker = L.marker([lat, lng], {
+          icon: L.divIcon({ className: 'me-marker', html: '<div class="me-dot"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+          interactive: false,
+          zIndexOffset: 1500,
+        }).addTo(map);
+        map.flyTo([lat, lng], Math.max(map.getZoom(), 13), { duration: 0.9 });
+        resolve({ lat, lng });
+      },
+      (err) => {
+        const msg = err.code === 1 ? '定位权限被拒绝，请在浏览器设置中允许定位'
+          : err.code === 3 ? '定位超时，请稍后再试'
+          : '暂时无法获取当前位置';
+        reject(new Error(msg));
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+    );
+  });
+}
+
+/* ----------------------------- lifecycle ----------------------------- */
+
+onMounted(() => {
+  map = L.map(el.value, {
+    center: [35.2, 105.5],
+    zoom: 4.6,
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
+    zoomSnap: 0.25,
+    zoomDelta: 0.5,
+    wheelPxPerZoomLevel: 90,
+    zoomControl: false,
+    attributionControl: false, // 去掉右下角「© 高德地图」常驻标识
+  });
+  zoomLevel.value = map.getZoom();
+  map.on('zoom', syncZoom);
+  map.on('zoomend', syncZoom);
+  map.on('moveend', syncZoom);
+
+  setTiles(props.mapStyle);
+
+  clusterGroup = L.markerClusterGroup({
+    showCoverageOnHover: false,
+    spiderfyOnMaxZoom: true,
+    disableClusteringAtZoom: 14,
+    maxClusterRadius: 46,
+    iconCreateFunction(cluster) {
+      const count = cluster.getChildCount();
+      return L.divIcon({
+        className: 'cluster-wrap',
+        html: `<div class="cluster-badge"><span>${count}</span></div>`,
+        iconSize: [44, 44],
+      });
+    },
+  });
+  map.addLayer(clusterGroup);
+
+  map.on('click', (e) => {
+    if (props.addMode) emit('map-click', { lat: e.latlng.lat, lng: e.latlng.lng, zoom: map.getZoom() });
+  });
+
+  syncMarkers();
+  renderRoute();
+  renderTempPin();
+  if (props.flyTarget) flyToTarget(props.flyTarget);
+
+  setTimeout(() => map?.invalidateSize(), 60);
+});
+
+onBeforeUnmount(() => {
+  markers.clear();
+  markerSig.clear();
+  fpById.clear();
+  if (map) {
+    map.remove();
+    map = null;
+  }
+});
+
+watch(() => props.mapStyle, (s) => setTiles(s));
+// 足迹数组每次变化都是新数组（新增/更新/删除/筛选都会替换），不必 deep 遍历；syncMarkers 内部再做增量 diff
+watch(() => props.footprints, () => { syncMarkers(); renderRoute(); });
+watch(() => props.selectedId, updateSelection);
+watch(() => props.showRoute, renderRoute);
+watch(() => props.tempPin, renderTempPin);
+watch(() => props.tempPin?.footprintId ?? null, syncMarkers);
+watch(() => props.flyTarget, (t) => flyToTarget(t));
+
+defineExpose({ locateUser });
+</script>
+
+<template>
+  <div ref="el" class="map-root" :class="{ 'is-adding': addMode }"></div>
+  <div class="zoom-slider glass" role="group" aria-label="地图缩放">
+    <button type="button" class="zoom-step" title="放大" aria-label="放大" :disabled="zoomLevel >= MAX_ZOOM" @click="zoomBy(0.5)">+</button>
+    <div class="zoom-track">
+      <input
+        class="zoom-range"
+        type="range"
+        :min="MIN_ZOOM"
+        :max="MAX_ZOOM"
+        step="0.25"
+        :value="zoomLevel"
+        :style="{ '--zoom-pct': zoomPercent }"
+        aria-label="地图缩放级别"
+        @input="onZoomInput"
+      />
+    </div>
+    <button type="button" class="zoom-step" title="缩小" aria-label="缩小" :disabled="zoomLevel <= MIN_ZOOM" @click="zoomBy(-0.5)">−</button>
+    <span class="zoom-level" aria-hidden="true">{{ Math.round(zoomLevel) }}</span>
+  </div>
+</template>

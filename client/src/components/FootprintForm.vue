@@ -1,0 +1,255 @@
+<script setup>
+import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { CATEGORIES, compressImage, todayStr } from '../utils.js';
+
+const MAX_PHOTOS = 10;
+
+const props = defineProps({
+  mode: { type: String, default: 'add' }, // 'add' | 'edit'
+  prefill: { type: Object, default: () => ({}) },
+  footprint: { type: Object, default: null },
+  saving: { type: Boolean, default: false },
+  error: { type: String, default: '' },
+});
+const emit = defineEmits(['close', 'submit']);
+
+const src = props.mode === 'edit' && props.footprint ? props.footprint : props.prefill;
+
+const title = ref(src.title || '');
+const visitDate = ref(src.visitDate || todayStr());
+const category = ref(src.category || '城市');
+const address = ref(src.address || '');
+const notes = ref(src.notes || '');
+const lat = ref(Number(src.lat));
+const lng = ref(Number(src.lng));
+const province = ref(src.province || '');
+const city = ref(src.city || '');
+const inRoute = ref(src.inRoute !== false);
+const today = todayStr();
+
+const existing = ref((props.footprint?.photos || []).map((p) => ({ ...p, remove: false })));
+const newFiles = ref([]);
+const processing = ref(0);
+const dragActive = ref(false);
+const localError = ref('');
+const fileInput = ref(null);
+const titleEl = ref(null);
+let unmounted = false;
+
+const keptExisting = computed(() => existing.value.filter((p) => !p.remove).length);
+const photoCount = computed(() => keptExisting.value + newFiles.value.length);
+
+async function addFiles(fileList) {
+  localError.value = '';
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const room = MAX_PHOTOS - photoCount.value;
+  if (room <= 0) {
+    localError.value = `一条足迹最多保留 ${MAX_PHOTOS} 张照片`;
+    return;
+  }
+  const accepted = files.slice(0, room);
+  if (files.length > room) localError.value = `最多再添加 ${room} 张照片，多余的已忽略`;
+  processing.value += accepted.length;
+  try {
+    // 并行压缩原图（长边 1800）+ 生成 420px 缩略图，列表与地图标记只加载缩略图。
+    // 同时最多处理 2 张，避免一次选 10 张大图时解码内存飙升、界面卡顿。
+    const results = new Array(accepted.length);
+    let cursor = 0;
+    async function worker() {
+      while (cursor < accepted.length) {
+        const idx = cursor;
+        cursor += 1;
+        const file = accepted[idx];
+        try {
+          const compressed = await compressImage(file);
+          let thumb = null;
+          try {
+            thumb = await compressImage(compressed, { maxSide: 420, quality: 0.78, passthroughGif: false });
+          } catch { /* 缩略图失败时由服务端回退原图，不影响上传 */ }
+          results[idx] = { ok: true, file: compressed, thumb, url: URL.createObjectURL(compressed), name: file.name };
+        } catch (err) {
+          results[idx] = { ok: false, error: err?.message || '图片处理失败' };
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(2, accepted.length) }, () => worker()));
+    // 压缩期间用户可能又选了文件，这里再校验一次总数；若弹窗已关闭则释放图片 URL
+    for (const r of results) {
+      if (!r) continue;
+      if (unmounted || !r.ok || photoCount.value >= MAX_PHOTOS) {
+        if (r.ok) URL.revokeObjectURL(r.url);
+        if (!r.ok) localError.value = r.error;
+        continue;
+      }
+      newFiles.value.push({ file: r.file, thumb: r.thumb, url: r.url, name: r.name });
+    }
+  } finally {
+    processing.value -= accepted.length;
+  }
+}
+
+function onPick(e) {
+  addFiles(e.target.files);
+  e.target.value = '';
+}
+
+function onDrop(e) {
+  dragActive.value = false;
+  addFiles(e.dataTransfer?.files);
+}
+
+function removeNew(index) {
+  const [item] = newFiles.value.splice(index, 1);
+  if (item) URL.revokeObjectURL(item.url);
+}
+
+function submit() {
+  localError.value = '';
+  if (processing.value > 0) {
+    localError.value = '照片还在处理中，请稍候再保存';
+    return;
+  }
+  if (!title.value.trim()) {
+    localError.value = '请填写地点名称';
+    titleEl.value?.focus();
+    return;
+  }
+  if (!visitDate.value) {
+    localError.value = '请选择访问日期';
+    return;
+  }
+  emit('submit', {
+    mode: props.mode,
+    id: props.footprint?.id,
+    fields: {
+      title: title.value.trim(),
+      visitDate: visitDate.value,
+      category: category.value,
+      address: address.value.trim(),
+      city: city.value,
+      province: province.value,
+      lat: lat.value,
+      lng: lng.value,
+      notes: notes.value.trim(),
+      inRoute: inRoute.value ? '1' : '0',
+    },
+    newFiles: newFiles.value.map((n) => ({ file: n.file, thumb: n.thumb })),
+    removePhotoIds: existing.value.filter((p) => p.remove).map((p) => p.id),
+  });
+}
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  newFiles.value.forEach((n) => URL.revokeObjectURL(n.url));
+});
+</script>
+
+<template>
+  <div class="modal-mask" @mousedown.self="!saving && emit('close')">
+    <div class="modal-card form-card" role="dialog" aria-modal="true">
+      <header class="modal-head">
+        <div>
+          <span class="modal-kicker">{{ mode === 'edit' ? 'EDIT FOOTPRINT' : 'NEW FOOTPRINT' }}</span>
+          <h2 class="serif">{{ mode === 'edit' ? '编辑足迹' : '记录新足迹' }}</h2>
+        </div>
+        <button type="button" class="icon-btn" title="关闭" :disabled="saving" @click="emit('close')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </header>
+
+      <div class="modal-body">
+        <label class="field">
+          <span class="field-label">地点名称 <i>*</i></span>
+          <input ref="titleEl" v-model="title" type="text" maxlength="60" placeholder="例如：西湖断桥、黄山光明顶" />
+        </label>
+
+        <div class="field-row">
+          <label class="field field-date">
+            <span class="field-label">访问日期 <i>*</i></span>
+            <input v-model="visitDate" type="date" :max="today" />
+          </label>
+          <div class="field">
+            <span class="field-label">足迹类型</span>
+            <div class="cat-chips">
+              <button
+                v-for="c in CATEGORIES"
+                :key="c.key"
+                type="button"
+                class="cat-chip"
+                :class="{ active: category === c.key }"
+                :style="category === c.key ? { '--chip': c.color } : null"
+                @click="category = c.key"
+              >{{ c.emoji }} {{ c.label || c.key }}</button>
+            </div>
+          </div>
+        </div>
+
+        <label class="field">
+          <span class="field-label">地址 / 位置描述</span>
+          <input v-model="address" type="text" maxlength="200" placeholder="例如：浙江省杭州市西湖区龙井路 1 号" />
+        </label>
+
+        <label class="field">
+          <span class="field-label">这一站的故事</span>
+          <textarea v-model="notes" rows="4" maxlength="5000" placeholder="吃了什么、看到了什么、当时的心情…"></textarea>
+        </label>
+
+        <div class="field">
+          <span class="field-label">照片 <em>{{ processing > 0 ? `正在处理 ${processing} 张…` : `已选 ${photoCount} / ${MAX_PHOTOS}，上传前自动压缩` }}</em></span>
+          <div
+            class="photo-edit-grid"
+            :class="{ 'drag-over': dragActive }"
+            @dragover.prevent="dragActive = true"
+            @dragleave.prevent="dragActive = false"
+            @drop.prevent="onDrop"
+          >
+            <div v-for="p in existing" :key="'e' + p.id" class="pe-item" :class="{ removed: p.remove }">
+              <img :src="p.thumbUrl || p.url" alt="" loading="lazy" />
+              <button type="button" class="pe-btn" :title="p.remove ? '恢复这张照片' : '移除这张照片'" @click="p.remove = !p.remove">{{ p.remove ? '↺' : '×' }}</button>
+              <span v-if="p.remove" class="pe-mask">将删除</span>
+            </div>
+            <div v-for="(n, i) in newFiles" :key="'n' + n.url" class="pe-item">
+              <img :src="n.url" alt="" />
+              <button type="button" class="pe-btn" title="移除这张照片" @click="removeNew(i)">×</button>
+            </div>
+            <button
+              v-if="photoCount < MAX_PHOTOS"
+              type="button"
+              class="pe-add"
+              :class="{ active: dragActive }"
+              @click="fileInput?.click()"
+            >
+              <span class="pe-add-plus">＋</span>
+              <span>添加照片</span>
+            </button>
+          </div>
+          <input ref="fileInput" class="visually-hidden" type="file" accept="image/*" multiple @change="onPick" />
+        </div>
+
+        <label class="route-toggle">
+          <input v-model="inRoute" type="checkbox" />
+          <span class="route-toggle-ui" aria-hidden="true"></span>
+          <span class="route-toggle-text">
+            <strong>加入旅行连线</strong>
+            <em>开启「连线」时，按访问日期从早到晚连接已勾选的足迹</em>
+          </span>
+        </label>
+
+        <div class="form-pos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" /><circle cx="12" cy="10" r="2.6" /></svg>
+          <span>落点坐标 {{ lng.toFixed(5) }}, {{ lat.toFixed(5) }}（GCJ-02）</span>
+        </div>
+
+        <div v-if="localError || error" class="form-error">{{ localError || error }}</div>
+      </div>
+
+      <footer class="modal-foot">
+        <button type="button" class="btn ghost" :disabled="saving" @click="emit('close')">取消</button>
+        <button type="button" class="btn primary" :disabled="saving || processing > 0" @click="submit">
+          {{ saving ? '保存中…' : (processing > 0 ? '照片处理中…' : (mode === 'edit' ? '保存修改' : '点亮足迹')) }}
+        </button>
+      </footer>
+    </div>
+  </div>
+</template>

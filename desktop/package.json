@@ -1,0 +1,82 @@
+{
+  "name": "manji-desktop",
+  "productName": "漫迹",
+  "version": "1.0.11",
+  "private": true,
+  "description": "漫迹 · 本地版旅行足迹地图（Electron 桌面端，数据保存在本机）",
+  "author": "yingzhengyu",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "start": "node scripts/sync.mjs && electron .",
+    "dist": "node scripts/sync.mjs && electron-builder --win --publish never",
+    "dist:nsis": "node scripts/sync.mjs && electron-builder --win nsis --publish never",
+    "release:win": "node scripts/publish.mjs",
+    "icon": "node scripts/make-icon.mjs"
+  },
+  "dependencies": {
+    "compression": "^1.8.2",
+    "dotenv": "^16.4.7",
+    "electron-updater": "^6.8.11",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.0.1",
+    "nodemailer": "^11.1.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "cn.yingzhengyu.manji",
+    "productName": "漫迹",
+    "copyright": "Copyright © 2026 漫迹",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://map.yingzhengyu.cn/download/manji/"
+      }
+    ],
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "package.json",
+      "default-key.txt",
+      "server/src/**/*",
+      "client/dist/**/*",
+      "build/icon.ico"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "Manji-${version}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "漫迹",
+      "uninstallDisplayName": "漫迹 ${version}"
+    }
+  }
+}
