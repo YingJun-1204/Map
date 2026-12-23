@@ -1309,6 +1309,23 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
 }
 .field textarea { resize: vertical; min-height: 96px; line-height: 1.7; }
 .user-menu.books-menu { width: 292px; padding: 16px; }
+.web-books {
+  margin: 0 14px 12px;
+  padding: 12px;
+  background: var(--paper-2);
+  border-radius: 14px;
+  overflow-y: auto;
+  flex: 0 0 auto;
+  max-height: calc(100dvh - 210px);
+}
+.web-books .um-sub { font-size: 13px; }
+.web-books .book-edit { margin-top: 10px; }
+@media (max-width: 760px) {
+  .web-books { max-height: calc(64vh - 92px); }
+}
+.timeline-panel .panel-head > div { min-width: 0; }
+.timeline-panel .panel-head h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timeline-panel .manage-books { flex-shrink: 0; margin-left: auto; padding: 6px 8px; font-size: 13px; }
 .book-switch { margin-top: 12px; }
 .book-switch select { cursor: pointer; }
 .email-row { display: flex; align-items: stretch; gap: 6px; }

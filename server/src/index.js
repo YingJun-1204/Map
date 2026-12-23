@@ -1,3 +1,4 @@
+import { openWebBooks } from './web-books.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
@@ -31,7 +32,11 @@ if (desktop && config.host !== '127.0.0.1') throw new Error('本地足迹册仅�
 export const desktopToken = desktop ? randomUUID() : null;
 const local = desktop ? openLocalBooks(db) : null;
 const requireOwner = local ? local.requireBook : webAuthRequired;
+const webBooks = desktop ? null : openWebBooks(db);
 const web = express.Router();
+const requireBook = local ? requireOwner : [requireOwner, webBooks.requireBook];
+const scope = req => local ? [req.user.id] : [req.user.id, req.bookId];
+const inBook = local ? 'user_id = ?' : 'user_id = ? AND book_id = ?';
 app.disable('x-powered-by');
 // 部署在 Nginx 之后时，信任本机代理转发的 X-Forwarded-For，限流才能按真实 IP 计数
 app.set('trust proxy', 'loopback');
@@ -199,8 +204,8 @@ const photosOfFootprint = (footprintId) => db.prepare(
   'SELECT * FROM photos WHERE footprint_id = ? ORDER BY sort_order ASC, id ASC',
 ).all(footprintId);
 
-function getFootprintForUser(id, userId) {
-  const row = db.prepare('SELECT * FROM footprints WHERE id = ? AND user_id = ?').get(id, userId);
+function getFootprintForUser(id, req) {
+  const row = db.prepare(`SELECT * FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req));
   if (!row) return null;
   return serializeFootprint(row, photosOfFootprint(row.id));
 }
@@ -530,27 +535,35 @@ web.post('/api/account/password', passwordLimiter, webAuthRequired, (req, res, n
 /* footprints                                                          */
 /* ------------------------------------------------------------------ */
 
-const listFootprints = db.prepare('SELECT * FROM footprints WHERE user_id = ? ORDER BY visit_date DESC, id DESC');
+const listFootprints = db.prepare(`SELECT * FROM footprints WHERE ${inBook} ORDER BY visit_date DESC, id DESC`);
 // 先按足迹索引遍历，再按每站的照片索引取图，避免对所有照片做独立排序。
 const listPhotos = db.prepare(`
   SELECT p.footprint_id, p.id, p.filename, p.thumb_filename, p.original_name
   FROM footprints f JOIN photos p ON p.footprint_id = f.id
-  WHERE f.user_id = ?
+  WHERE f.${inBook}
   ORDER BY f.visit_date DESC, f.id DESC, p.sort_order ASC, p.id ASC
 `);
 
-app.get('/api/footprints', requireOwner, (req, res) => {
-  const rows = listFootprints.all(req.user.id);
-  const photoRows = listPhotos.all(req.user.id);
+function sendFootprints(req, res) {
+  const rows = listFootprints.all(...scope(req));
+  const photoRows = listPhotos.all(...scope(req));
   const byFootprint = new Map();
   for (const p of photoRows) {
     if (!byFootprint.has(p.footprint_id)) byFootprint.set(p.footprint_id, []);
     byFootprint.get(p.footprint_id).push(p);
   }
-  res.json({ footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
-});
+  res.json({ bookState: req.books, footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
+}
 
-app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
+app.get('/api/footprints', requireBook, sendFootprints);
+if (webBooks) {
+  web.post('/api/book', requireBook, webBooks.change('switch'), sendFootprints);
+  web.post('/api/books', requireBook, webBooks.change('create'), sendFootprints);
+  web.patch('/api/books/:id', requireBook, webBooks.change('rename'));
+  web.delete('/api/books/:id', requireBook, webBooks.change('remove'), sendFootprints);
+}
+
+app.post('/api/footprints', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
   const files = pickFiles(req);
   const incoming = [...files.photos, ...files.thumbs];
   let committed = false;
@@ -565,10 +578,11 @@ app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), as
     try {
       // 配额检查放在事务内，避免并发上传同时通过检查导致超额
       assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
+      webBooks?.ensureExists(req.user.id, req.bookId);
       const info = db.prepare(
-        `INSERT INTO footprints (user_id, title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(req.user.id, data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
+        `INSERT INTO footprints (user_id, ${local ? '' : 'book_id, '}title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
+         VALUES (${local ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(...scope(req), data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
       id = Number(info.lastInsertRowid);
       insertPhotos(id, 0, files, ts);
       commitPhotos(incoming);
@@ -578,19 +592,19 @@ app.post('/api/footprints', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), as
       db.exec('ROLLBACK');
       throw err;
     }
-    res.status(201).json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
+    res.status(201).json({ footprint: getFootprintForUser(id, req), storage: storagePayload(req.user.id) });
   } finally {
     await finishPhotos(incoming, committed);
   }
 }));
 
-app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
+app.put('/api/footprints/:id', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asyncRoute(async (req, res) => {
   const files = pickFiles(req);
   const incoming = [...files.photos, ...files.thumbs];
   let committed = false;
   try {
     const id = Number(req.params.id);
-    const existing = Number.isFinite(id) ? db.prepare('SELECT * FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id) : null;
+    const existing = Number.isFinite(id) ? db.prepare(`SELECT * FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req)) : null;
     if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
 
     const data = validateFootprintBody(req.body, { defaultInRoute: existing.in_route !== 0 });
@@ -624,7 +638,7 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
     db.exec('BEGIN IMMEDIATE');
     try {
       // 上传期间另一请求可能已编辑或删除该足迹，不能按旧快照重复扣减配额。
-      const fresh = db.prepare('SELECT updated_at FROM footprints WHERE id=? AND user_id=?').get(id, req.user.id);
+      const fresh = db.prepare(`SELECT updated_at FROM footprints WHERE id=? AND ${inBook}`).get(id, ...scope(req));
       if (!fresh || fresh.updated_at !== existing.updated_at ||
           photosOfFootprint(id).map(p => p.id).join() !== currentPhotos.map(p => p.id).join()) {
         throw httpError(409, '足迹已变更，请刷新后重试');
@@ -633,8 +647,8 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
       assertQuota(Math.max(0, currentUsed - freedBytes), addBytes);
       db.prepare(
         `UPDATE footprints SET title = ?, address = ?, city = ?, province = ?, lat = ?, lng = ?, category = ?, visit_date = ?, notes = ?, in_route = ?, updated_at = ?
-         WHERE id = ? AND user_id = ?`,
-      ).run(data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, id, req.user.id);
+         WHERE id = ? AND ${inBook}`,
+      ).run(data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, id, ...scope(req));
 
       if (toDelete.length) {
         retirePhotos(toDelete);
@@ -652,50 +666,50 @@ app.put('/api/footprints/:id', requireOwner, uploadPhotos.fields(UPLOAD_FIELDS),
     }
 
     if (toDelete.length) await drainCleanup();
-    res.json({ footprint: getFootprintForUser(id, req.user.id), storage: storagePayload(req.user.id) });
+    res.json({ footprint: getFootprintForUser(id, req), storage: storagePayload(req.user.id) });
   } finally {
     await finishPhotos(incoming, committed);
   }
 }));
 
 // 单条足迹：加入 / 移出旅行连线
-app.patch('/api/footprints/:id/route', requireOwner, (req, res, next) => {
+app.patch('/api/footprints/:id/route', requireBook, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const id = Number(req.params.id);
     const inRoute = req.body?.inRoute;
     if (!Number.isFinite(id) || typeof inRoute !== 'boolean') throw httpError(400, '参数不正确');
-    const existing = db.prepare('SELECT id FROM footprints WHERE id = ? AND user_id = ?').get(id, req.user.id);
+    const existing = db.prepare(`SELECT id FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req));
     if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
-    db.prepare('UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-      .run(inRoute ? 1 : 0, nowIso(), id, req.user.id);
-    res.json({ footprint: getFootprintForUser(id, req.user.id) });
+    db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND ${inBook}`)
+      .run(inRoute ? 1 : 0, nowIso(), id, ...scope(req));
+    res.json({ footprint: getFootprintForUser(id, req) });
   } catch (err) {
     next(err);
   }
 });
 
 // 批量保存连线选择：传入要参与连线的足迹 id 列表，其余全部移出连线
-app.put('/api/route', requireOwner, (req, res, next) => {
+app.put('/api/route', requireBook, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const raw = req.body?.footprintIds;
     if (!Array.isArray(raw) || raw.length > 1000) throw httpError(400, '参数不正确');
     const ids = [...new Set(raw.map(Number))];
     if (!ids.every((id) => Number.isInteger(id) && id > 0)) throw httpError(400, '参数不正确');
-    const ownedRows = db.prepare('SELECT id, in_route FROM footprints WHERE user_id = ?').all(req.user.id);
+    const ownedRows = db.prepare(`SELECT id, in_route FROM footprints WHERE ${inBook}`).all(...scope(req));
     const owned = new Set(ownedRows.map((r) => r.id));
     if (ids.some((id) => !owned.has(id))) throw httpError(400, '包含不存在的足迹');
     const wanted = new Set(ids);
     const ts = nowIso();
-    const update = db.prepare('UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND user_id = ?');
+    const update = db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND ${inBook}`);
     let changed = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const row of ownedRows) {
         const nextVal = wanted.has(row.id) ? 1 : 0;
         if ((row.in_route ? 1 : 0) !== nextVal) {
-          update.run(nextVal, ts, row.id, req.user.id);
+          update.run(nextVal, ts, row.id, ...scope(req));
           changed += 1;
         }
       }
@@ -710,12 +724,12 @@ app.put('/api/route', requireOwner, (req, res, next) => {
   }
 });
 
-app.delete('/api/footprints/:id', requireOwner, asyncRoute(async (req, res) => {
+app.delete('/api/footprints/:id', requireBook, asyncRoute(async (req, res) => {
   const id = Number(req.params.id);
   db.exec('BEGIN IMMEDIATE');
   try {
     const photos = photosOfFootprint(id);
-    const result = db.prepare('DELETE FROM footprints WHERE id = ? AND user_id = ?').run(id, req.user.id);
+    const result = db.prepare(`DELETE FROM footprints WHERE id = ? AND ${inBook}`).run(id, ...scope(req));
     if (!result.changes) throw httpError(404, '这条足迹不存在或已被删除');
     retirePhotos(photos);
     db.exec('COMMIT');

@@ -4,7 +4,7 @@ import SearchBar from './components/SearchBar.vue';
 import { setPhotoOwner, forgetPhotos } from './photos.js';
 import { api } from './api.js';
 import { applyRouteSelection, newestFirst, upsertSorted } from './footprints.js';
-import { saveDemoFootprint, releaseDemoPhotos } from './demo.js';
+import { createDemoBooks, saveDemoFootprint, releaseDemoPhotos } from './demo.js';
 import { guessCategory, formatBytes, categoryLabel } from './utils.js';
 
 // 在地图引擎下载期间即可使用导航、搜索和登录。非首屏组件按需加载。
@@ -51,7 +51,67 @@ const user = ref(null);
 const switchingBook = ref(false);
 const reload = () => window.location.reload();
 
+const webBookState = shallowRef(null);
+let demoBooks;
+const bookPhotos = computed(() => footprints.value.reduce((n, fp) => n + fp.photos.length, 0));
+
+function useWebBook(state) {
+  webBookState.value = state;
+  api.useBook(isDemo.value ? null : state?.current.id);
+}
+
+function resetBookView() {
+  sessionEpoch++;
+  mapClickSeq++;
+  selectedId.value = tempPin.value = flyTarget.value = null;
+  ui.lightbox = ui.form = null;
+  ui.route = ui.stats = addMode.value = menuOpen.value = false;
+  clearFilters();
+  if (!isDemo.value) setPhotoOwner(user.value.id, expireSession);
+}
+
+async function manageBook(action, payload) {
+  if (switchingBook.value || !webBookState.value) return;
+  const epoch = sessionEpoch;
+  const id = webBookState.value.current.id;
+  switchingBook.value = true;
+  try {
+    const operations = {
+      create: () => api.newBook(payload.name),
+      rename: () => api.renameBook(id, payload.name),
+      remove: () => api.deleteBook(id, payload),
+      switch: () => api.switchBook(payload.id),
+    };
+    const result = isDemo.value
+      ? demoBooks.change(action, payload, footprints.value)
+      : await operations[action]();
+    if (epoch !== sessionEpoch) return;
+    useWebBook(result.bookState);
+    if (action !== 'rename') {
+      resetBookView();
+      footprints.value = result.footprints;
+      if (!isDemo.value) void loadStorage();
+    }
+    if (!isDemo.value && action !== 'switch') {
+      sessionChannel?.postMessage({ type: 'books', owner: user.value.id, action, id });
+    }
+    toast(action === 'rename' ? '足迹册已重命名' : '已打开「' + result.bookState.current.name + '」', 'success');
+  } catch (err) {
+    if (epoch !== sessionEpoch) return;
+    if (err.status === 401) return expireSession();
+    throw err;
+  } finally {
+    switchingBook.value = false;
+  }
+}
+
 async function switchBook(id) {
+  if (!desktop) {
+    if (id === webBookState.value?.current.id) return;
+    try { await manageBook('switch', { id }); }
+    catch (err) { toast(err.message || '切换足迹册失败', 'error'); }
+    return;
+  }
   if (switchingBook.value || id === user.value?.id) return;
   switchingBook.value = true;
   try {
@@ -124,6 +184,9 @@ watch(() => user.value?.id, (id) => {
   const owner = !desktop && !isDemo.value ? id : null;
   setPhotoOwner(owner, expireSession);
   if (id == null) {
+    if (!desktop) useWebBook(null);
+    demoBooks?.dispose();
+    demoBooks = null;
     ui.lightbox = null;
     ui.form = null;
     ui.security = ui.timeline = ui.route = ui.stats = false;
@@ -148,6 +211,17 @@ if (sessionChannel) {
       return expireSession();
     }
     if (!user.value || isDemo.value) return;
+    if (data?.type === 'books' && data.owner === user.value.id && webBookState.value) {
+      if (data.action === 'remove') {
+        if (webBookState.value.current.id === data.id) {
+          resetBookView();
+          useWebBook(null);
+          footprints.value = [];
+        }
+        void loadStorage();
+      }
+      void loadFootprints();
+    }
     if (data?.type === 'removed' && data.owner === user.value.id) {
       forgetPhotos(data.photos);
       ui.lightbox = null;
@@ -281,6 +355,7 @@ async function installUpdate() {
 function toast(text, type = 'info') {
   const id = ++toastSeq;
   toasts.value.push({ id, text, type });
+  if (!desktop && toasts.value.length > 2) toasts.value.shift();
   setTimeout(() => {
     toasts.value = toasts.value.filter((t) => t.id !== id);
   }, 3400);
@@ -435,6 +510,7 @@ async function loadFootprints() {
   try {
     const data = await api.listFootprints();
     if (epoch !== sessionEpoch) return; // 请求期间已登出或切换账号，丢弃过期结果
+    if (!desktop) useWebBook(data.bookState);
     footprints.value = data.footprints || []; // 接口已按日期、id 倒序返回
   } catch (e) {
     if (epoch !== sessionEpoch) return;
@@ -513,6 +589,8 @@ async function submitAuth({ mode, identifier, email, code, password, newPassword
     ui.auth = false;
     if (isDemo.value) {
       storage.value = null;
+      demoBooks = createDemoBooks();
+      useWebBook(demoBooks.state());
       footprints.value = res.footprints.sort(newestFirst);
       toast('正在体验漫迹，刷新或退出后将清空修改');
       return;
@@ -1188,7 +1266,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="!footprints.length" class="onboarding glass">
         <div class="ob-kicker serif">FIRST STOP</div>
-        <h2 class="serif">地图上还没有你的足迹</h2>
+        <h2 class="serif">{{ webBookState ? '这本足迹册还是空的' : '地图上还没有你的足迹' }}</h2>
         <p>点击下方按钮，在地图上选一个去过的地方；也可以用顶部搜索框找到城市或景点，再点「在这里添加足迹」。</p>
         <div class="ob-actions">
           <button type="button" class="btn primary" @click="toggleAddMode">在地图上标记第一站</button>
@@ -1201,6 +1279,8 @@ onBeforeUnmount(() => {
 
     <!-- 面板与弹窗 -->
     <TimelineDrawer
+      :book-name="webBookState?.current.name"
+      :book-id="webBookState?.current.id"
       v-if="timelineOpened"
       :open="ui.timeline && !!user"
       :footprints="filteredFootprints"
@@ -1212,7 +1292,12 @@ onBeforeUnmount(() => {
       @select="selectFromTimeline"
       @year="setFilter('year', $event)"
       @category="setFilter('category', $event)"
-    />
+    >
+      <template v-if="webBookState" #books>
+        <BookMenu :key="webBookState.current.id" :state="webBookState" :count="footprints.length"
+          :photos="bookPhotos" :switching="switchingBook" :manage="manageBook" @switch="switchBook" />
+      </template>
+    </TimelineDrawer>
 
     <FootprintPanel
       v-if="detailOpened"

@@ -1,9 +1,11 @@
 <script setup>
 import { previewUrl, vThumbnail } from '../photos.js';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { CATEGORIES, categoryMeta, formatDate, yearOf } from '../utils.js';
 
 const props = defineProps({
+  bookName: String,
+  bookId: Number,
   open: { type: Boolean, default: false },
   footprints: { type: Array, default: () => [] },
   selectedId: { type: Number, default: null },
@@ -12,6 +14,9 @@ const props = defineProps({
   totalCount: { type: Number, default: 0 },
 });
 const emit = defineEmits(['close', 'select', 'year', 'category']);
+
+const managing = ref(false);
+watch([() => props.open, () => props.bookId], () => { managing.value = false; });
 
 const isFiltered = computed(() => props.filters.year !== 'all' || props.filters.category !== 'all');
 
@@ -35,15 +40,20 @@ const grouped = computed(() => {
     <aside v-if="open" class="panel timeline-panel" aria-label="足迹册">
       <header class="panel-head">
         <div>
-          <h2 class="serif">足迹册</h2>
+          <h2 class="serif" :title="bookName">{{ bookName || '足迹册' }}</h2>
           <p class="panel-sub">{{ isFiltered ? `筛选出 ${footprints.length} 站 / 共 ${totalCount} 站` : `共 ${totalCount} 站 · 按时间倒序` }}</p>
         </div>
+        <button v-if="bookName" type="button" class="btn ghost manage-books" :aria-expanded="managing"
+          @click="managing = !managing">{{ managing ? '收起管理' : '足迹册管理' }}</button>
         <button type="button" class="icon-btn" title="收起足迹册" @click="emit('close')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </header>
 
-      <div class="tl-filters">
+      <section v-if="managing" class="web-books" aria-label="足迹册管理">
+        <slot name="books" />
+      </section>
+      <div v-else class="tl-filters">
         <div class="chip-row">
           <button type="button" class="f-chip" :class="{ active: filters.year === 'all' }" @click="emit('year', 'all')">全部年份</button>
           <button

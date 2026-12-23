@@ -7,6 +7,7 @@ const props = defineProps({
   count: { type: Number, required: true },
   photos: Number,
   switching: Boolean,
+  manage: Function,
 });
 const emit = defineEmits(['switch', 'renamed']);
 const action = ref('');
@@ -18,7 +19,7 @@ const titles = { create: '新建足迹册', rename: '重命名足迹册', remove
 const current = computed(() => props.state.current);
 const canSave = computed(() => {
   if (pending.value) return false;
-  if (action.value === 'remove') return !props.count || name.value === current.value.name;
+  if (action.value === 'remove') return (!props.manage && !props.count) || name.value === current.value.name;
   return name.value.trim() && (action.value !== 'rename' || name.value.trim() !== current.value.name);
 });
 
@@ -36,12 +37,16 @@ async function submit() {
   pending.value = true;
   try {
     const { id } = current.value;
-    if (action.value === 'rename') {
+    const confirmation = { name: props.manage ? name.value : current.value.name, footprints: props.count, photos: props.photos ?? props.state.photos };
+    if (props.manage) {
+      await props.manage(action.value, action.value === 'remove' ? confirmation : { name: name.value.trim() });
+      open('');
+    } else if (action.value === 'rename') {
       emit('renamed', await api.renameBook(id, name.value.trim()));
       open('');
     } else {
       if (action.value === 'create') await api.newBook(name.value.trim());
-      else await api.deleteBook(id, { name: current.value.name, footprints: props.count, photos: props.photos ?? props.state.photos });
+      else await api.deleteBook(id, confirmation);
       window.location.reload();
     }
   } catch (e) { error.value = e.message; }
@@ -50,7 +55,7 @@ async function submit() {
 </script>
 
 <template>
-  <p class="um-sub">{{ count }} 条足迹 · {{ photos ?? state.photos }} 张照片 · 仅保存在本机</p>
+  <p class="um-sub"><template v-if="manage">本册 · </template>{{ count }} 条足迹 · {{ photos ?? state.photos }} 张照片<template v-if="!manage"> · 仅保存在本机</template></p>
   <template v-if="!action">
     <label class="field book-switch">
       <select aria-label="当前足迹册" :value="current.id" :disabled="switching || state.books.length < 2" @change="emit('switch', Number($event.target.value))">
@@ -68,7 +73,7 @@ async function submit() {
     <div class="field">
       <span class="field-label">{{ titles[action] }}</span>
       <p v-if="action === 'remove'" class="book-warning">将永久删除「{{ current.name }}」和其中的 {{ count }} 条足迹、{{ photos ?? state.photos }} 张照片。此操作无法撤销。</p>
-      <input v-if="action !== 'remove' || count" ref="input" v-model="name" :disabled="pending" :maxlength="32"
+      <input v-if="action !== 'remove' || manage || count" ref="input" v-model="name" :disabled="pending" :maxlength="32"
         :placeholder="action === 'remove' ? '输入完整册名确认删除' : '例如，川西自驾'" aria-label="足迹册名称" />
     </div>
     <div v-if="error" class="form-error" role="alert">{{ error }}</div>
