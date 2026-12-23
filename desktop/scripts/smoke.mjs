@@ -119,6 +119,7 @@ try {
     fs.writeFileSync(path.join(shotsDir, name), Buffer.from(r.data, 'base64'));
   };
   await send('Runtime.enable');
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await send('Page.enable');
   await waitFor("document.readyState === 'complete' && !!document.querySelector('.brand-seal')", 20000, '页面加载');
   await waitFor("document.querySelectorAll('.leaflet-tile').length > 0", 20000, '地图瓦片加载');
@@ -246,14 +247,30 @@ try {
   await screenshot('desktop-home.png');
 
   // —— 搜索选点：保持当前缩放、弹窗含「查看详情」，点击后才放大；缩放滑杆与去水印 ——
-  await evaluate(`(() => {
-    const input = document.querySelector('.searchbar input');
-    input.focus();
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(input, '西湖');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  await waitFor("document.querySelectorAll('.search-item').length > 0", 15000, '搜索下拉结果');
+  const searchWestLake = async () => {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await evaluate(`(() => {
+        const input = document.querySelector('.searchbar input');
+        input.focus();
+        input.dispatchEvent(new FocusEvent('focus'));
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(400);
+      await evaluate(`(() => {
+        const input = document.querySelector('.searchbar input');
+        input.value = '西湖';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      try { await waitFor("!!document.querySelector('.search-item')", 12000, '搜索下拉结果'); return; }
+      catch (err) {
+        const hint = await evaluate("document.querySelector('.searchbar')?.innerText || ''");
+        console.log('搜索等待超时', attempt, hint.slice(0, 120));
+        if (attempt === 3) throw err;
+      }
+    }
+  };
+  await searchWestLake();
   await evaluate("document.querySelector('.search-item').click()");
   await waitFor("document.querySelector('.tmp-popup-detail')?.dataset.bound === '1'", 10000, '搜索选点预览弹窗');
   await sleep(1400);
@@ -382,14 +399,7 @@ try {
   step(`用户菜单显示存储容量（${(st.usedBytes / 1024 / 1024).toFixed(1)} MB / 500 MB）`);
 
   // —— 点亮足迹：不自动放大，保持当前缩放并展示预览弹窗；「查看详情」后才放大到街道级 ——
-  await evaluate(`(() => {
-    const input = document.querySelector('.searchbar input');
-    input.focus();
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(input, '西湖');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  await waitFor("document.querySelectorAll('.search-item').length > 0", 15000, '点亮足迹前的搜索结果');
+  await searchWestLake();
   await evaluate("document.querySelector('.search-item').click()");
   await waitFor("document.querySelector('.tmp-popup-add')?.dataset.bound === '1'", 10000, '点亮足迹前的搜索预览');
   await sleep(1300);
@@ -458,6 +468,44 @@ try {
     step('清除自己的 Key 后回退内置默认 Key，刷新不再重复弹出提醒（仅首次提醒，记录在 preferences.json）');
   }
 
+  // 测试数据均在临时目录，删除一本带图册子，核对原册及其照片仍可用。
+  const menu = async () => {
+    await evaluate("document.querySelector('.local-books').click()");
+    await waitFor("!!document.querySelector('.book-switch select')");
+  };
+  const editBook = async (action, name) => {
+    await evaluate(`document.querySelector('.book-${action}').click()`);
+    await waitFor("!!document.querySelector('.book-edit input')");
+    await evaluate(`(() => { const input=document.querySelector('.book-edit input'); input.value=${JSON.stringify(name)}; input.dispatchEvent(new Event('input')); })()`);
+    await waitFor("!!document.querySelector('.book-edit button[type=submit]:enabled')");
+    await evaluate("document.querySelector('.book-edit button[type=submit]').click()");
+  };
+  await menu();
+  if (!legacyExe && !await evaluate("document.querySelector('.book-remove').disabled")) throw new Error('不能删除最后一本');
+  await screenshot('desktop-books.png');
+  await editBook('create','春游');
+  await waitFor("!!document.querySelector('.local-books') && document.body.innerText.includes('标记第一站')", 10000, '新建空册');
+  if (await evaluate(`fetch(${JSON.stringify(fp.photos[0].url)}).then(r=>r.status)`) !== 404) throw new Error('跨册读取照片');
+  await menu();
+  await editBook('rename','春游 · 西湖');
+  await waitFor("document.querySelector('.book-switch option:checked')?.textContent === '春游 · 西湖'", 5000, '重命名');
+  const testPhoto = await evaluate(`(async()=>{const f=new FormData(); f.set('title','临时记录');f.set('lat','30');f.set('lng','120');const c=document.createElement('canvas');f.set('photos',await new Promise(r=>c.toBlob(r)), 'test.png');return (await (await fetch('/api/footprints',{method:'POST',body:f})).json()).footprint.photos[0].url})()`);
+  await send('Page.reload');
+  await waitFor("!!document.querySelector('.fp-pin') && !!document.querySelector('.local-books')");
+  await menu();
+  await editBook('remove','春游 · 西湖');
+  await waitFor("!!document.querySelector('.fp-pin') && !document.querySelector('.book-edit') && !!document.querySelector('.local-books')", 10000, '删除后打开原册');
+  // 删除后默认选中相邻册。旧版多册场景中，手动切回之前写入照片的第一本。
+  if (legacyExe) {
+    await menu();
+    await evaluate("(() => {const s = document.querySelector('.book-switch select'); s.selectedIndex=0; s.dispatchEvent(new Event('change'));})()");
+    await waitFor("!!document.querySelector('.local-books') && !document.querySelector('.book-switch') && !!document.querySelector('.fp-pin')",10000,'回到第一本');
+  }
+  if (fs.existsSync(path.join(dataDir,'uploads',path.basename(testPhoto))) ||
+      !await evaluate(`fetch(${JSON.stringify(fp.photos[0].url)}).then(r=>r.ok)`)) throw new Error('删除后照片清理或原册读取异常');
+  step('新建、重命名、跨册隔离、确认删除及原册照片保留');
+
+  await send('Emulation.setFocusEmulationEnabled', { enabled: false });
   // —— 关闭窗口二次确认：取消 / 记住选择并最小化到托盘 / 再次关闭不再询问 / 从托盘恢复 / 记住直接退出 ——
   const launchSecondInstance = async () => {
     const p = smokeExe

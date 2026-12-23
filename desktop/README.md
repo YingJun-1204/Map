@@ -8,7 +8,8 @@
 - 双击 exe 即可运行：不需要安装 Node、数据库、浏览器，也不用配置环境变量或 `.env`。
 - 系统要求：Windows 10/11 64 位，联网（加载高德地图瓦片与地点搜索）。
 - 首次运行如出现「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」（未购买代码签名证书时的正常提示）。
-- 启动后直接进入地图，无需注册或登录。点击右上角的书本图标可以查看本地存储用量。
+- 启动后直接进入地图，无需注册或登录。点击右上角书本图标可新建、重命名、切换、删除足迹册，以及查看当前册的存储用量。新建后自动打开，册名限 1–32 个字符。
+- 保留至少一本足迹册。删除含记录的册子需要输入完整册名，确认后将同时删除该册的足迹和照片，请先备份。桌面版始终使用本地磁盘。
 - 升级时每个旧账号保留为一本本地足迹册，照片、足迹、连线保持独立。首次打开最近更新足迹的那本，之后记住上次选择。多个旧账号可在书本菜单里切换。
 - **共用电脑请留意**，使用同一个 Windows 用户的人都可以查看和修改这些足迹册。需要隔离数据时请使用各自的 Windows 用户。
 - **自由连线**：点地图左下角「连线」右侧滑杆按钮，可勾选哪些足迹参与连线（按访问日期从早到晚依次连接，至少 2 站）；详情面板和编辑表单里也能单独加入 / 移出连线。
@@ -32,7 +33,7 @@ desktop/
 │  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
 ├─ server/                 ← 同步生成，勿手改
 ├─ client/                 ← 同步生成，勿手改
-└─ release/                打包产物（Manji-1.0.13-Setup.exe 安装包）
+└─ release/                打包产物（Manji-1.0.14-Setup.exe 安装包）
 ```
 
 ## 开发与打包
@@ -53,7 +54,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist
-# 产物：release/Manji-1.0.13-Setup.exe（约 108 MB）
+# 产物：release/Manji-1.0.14-Setup.exe（约 108 MB）
 ```
 
 > 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。

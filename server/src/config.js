@@ -48,6 +48,7 @@ export const config = {
   amapKey: (process.env.AMAP_KEY || '').trim(),
   dataDir,
   uploadsDir,
+  storageMode: process.versions.electron || allowKeySettings ? 'local' : (process.env.PHOTO_STORAGE || 'local'),
   userQuotaBytes: Math.round(loadQuotaMb() * 1024 * 1024),
   serverRoot,
   projectRoot,

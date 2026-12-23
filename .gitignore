@@ -12,6 +12,9 @@ client/dist/
 .env
 server/.env
 .env.local
+*.env
+.env.*
+!.env.example
 desktop/default-key.txt
 
 # reference downloads (third-party projects, not part of the app)

@@ -21,7 +21,7 @@
 - **旅行统计**：顶部展示足迹总数、去重后的到访城市数与到访省份数、照片数；下方按年份和按类型（按足迹条数）展示分布。
 - **用户系统（网页版）**：正式账号支持邮箱注册 / 登录 / 登出、修改密码、邮箱验证码找回密码、账号内更换登录邮箱；密码使用 scrypt 加盐哈希，验证码只保存带服务端密钥的 HMAC 且 10 分钟有效、用后即失效；JWT 存在 httpOnly Cookie 中（30 天）；修改或重置密码后通过令牌版本号让其他设备上的旧登录立即失效；正式账号只使用邮箱登录，数据按用户隔离。
 - 网页版邮箱默认选中 `@qq.com`，支持切换后缀、粘贴完整邮箱或选择「自定义」。注册与换绑要求 @ 前为 1–64 位，完整地址最多 254 位。已有账号登录与找回密码沿用原限制。
-- **桌面本地版**启动后直接进入地图。旧账号分别保留为本地足迹册，右上角的书本菜单可切换并记住选择。共用同一个 Windows 用户的人都能查看和修改这些数据。
+- **桌面本地版**启动后直接进入地图。旧账号分别保留为本地足迹册，右上角的书本菜单可新建、重命名、切换和删除足迹册。至少保留一本，删除含记录的册子要输入完整册名确认。共用同一个 Windows 用户的人都能查看和修改这些数据。
 - **响应式与主题**：桌面端悬浮面板，移动端底部抽屉；亮 / 暗色主题一键切换并记忆。
 - **免注册体验（网页版）**：点击首页或登录页的「免注册体验」，也可以用 `demo` / `demo` 登录。每次进入都会载入 11 条示例足迹和 6 张照片。可添加、编辑、删除足迹和调整连线。修改与新照片仅保留在当前页面，刷新或退出后清空。地点搜索仍会联网，地图选点需手填地址。体验不创建数据库账号，不签发登录凭据，也不能修改账号设置。
 - **开发种子数据**：本地开发种子提供 `demo@example.com` 账号，含 11 条跨 2023–2026 年的足迹（6 条带示例照片）。
@@ -38,7 +38,7 @@
 
 - **前端**：Vue 3.5 + Vite 6 + Leaflet 1.9 + leaflet.markercluster（无 UI 框架，手写样式）
 - **后端**：Node.js 22 + Express 4 + 内置 `node:sqlite`（`DatabaseSync`，无需编译原生模块）+ multer + jsonwebtoken
-- **存储**：SQLite 单文件（`server/data/travel.db`）+ 本地图片目录（`server/uploads/`）
+- **存储**：SQLite 单文件（`server/data/travel.db`）+ 本地图片目录或私有腾讯云 COS，桌面版固定使用本机磁盘
 
 ## 快速开始
 
@@ -73,6 +73,9 @@ npm start
 | `JWT_SECRET` | JWT 签名密钥；留空时自动生成并保存到 `server/data/.jwt-secret` | 自动生成 |
 | `AMAP_KEY` | 高德开放平台 **Web 服务** Key（不是 JS API Key） | 留空（Photon 回退） |
 | `COOKIE_SECURE` | 通过 HTTPS 部署时设为 `true` | `false` |
+| `PHOTO_STORAGE` | 网页版照片存储，支持 `local` 或 `cos` | `local` |
+| `COS_BUCKET` / `COS_REGION` / `COS_PREFIX` | 私有桶全名、地域和对象前缀 | 前两项必填，前缀默认 `manji/photos` |
+| `COS_SECRET_ID` / `COS_SECRET_KEY` | COS 模式由服务端环境注入，严禁进入仓库、客户端配置和构建环境 | 无 |
 | `DATA_DIR` / `UPLOADS_DIR` | 自定义数据库与上传目录 | `server/data` / `server/uploads` |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | 发信 SMTP（163 邮箱示例：`smtp.163.com` / `465` / `true`） | 留空（邮箱接口返回 503） |
 | `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 发件邮箱、客户端授权码（不是网页登录密码）、发件地址 | 留空 |
@@ -171,6 +174,9 @@ Map/
 | POST | `/api/account/password` | 登录状态修改密码 `{ currentPassword, newPassword }`，其他设备旧登录失效 |
 | POST | `/api/account/email-code` | 登录状态向新邮箱发送更换验证码 `{ email }` |
 | POST | `/api/account/email` | 登录状态校验验证码并更换登录邮箱 `{ email, code }` |
+| POST | `/api/local/books` | 桌面版新建足迹册并切换，提交 `{ name }` |
+| PATCH / DELETE | `/api/local/books/:id` | 重命名或删除当前册，删除需匹配名称、足迹数与照片数 |
+| GET / HEAD | `/api/photos/:name` | 原图及缩略图，未登录返回 401，非本人返回 404 |
 | GET | `/api/account/storage` | 当前用户的存储容量（已用 / 配额 / 剩余 / 照片数） |
 | GET | `/api/footprints` | 当前用户的全部足迹（含照片列表），按访问日期倒序 |
 | POST | `/api/footprints` | 新建足迹（multipart：`title`、`visitDate`、`lat`、`lng`、`category`、`address`、`city`、`province`、`notes`、`photos[]`） |
@@ -187,7 +193,7 @@ Map/
 
 - **缩略图体系**：上传时前端并行生成原图（≤1800px）与缩略图（420px、约 20–35KB）；数据库 `photos.thumb_filename` 记录缩略图，接口返回 `url`（原图）与 `thumbUrl`（缩略图）。地图标记、足迹册、九宫格用缩略图，只有详情大图和灯箱用原图。
 - **地图增量渲染**：足迹变化时只增删内容有变化的标记（按 id + 坐标/类型/封面签名对比），轨迹折线点集不变时不重绘；标准/卫星瓦片层各保留一份，来回切换不重新创建；未选中的聚合标记不反复操作 DOM。
-- **传输与缓存**：服务端开启 gzip 压缩；构建产物按内容哈希拆成 `index`（业务，约 19KB gzip）/ `vue`（32KB gzip）/ `leaflet`（52KB gzip）三个包，`assets/` 下文件一年 `immutable` 缓存，`index.html` 每次 `no-cache` 协商；上传图片（文件名随机、内容不变）缓存 30 天 `immutable`。
+- **传输与缓存**：服务端开启 gzip 压缩；构建产物按内容哈希拆成 `index`（业务，约 38KB gzip）/ `vue`（32KB gzip）/ `leaflet`（52KB gzip）三个包，`assets/` 下文件一年 `immutable` 缓存，`index.html` 每次 `no-cache` 协商；个人照片使用 `private, no-store`，新旧图片路径都校验归属。公开体验示例图与个人上传目录分离。
 - **上游搜索缓存**：相同关键词 10 分钟内直接命中内存缓存，点击地图逆地理编码结果缓存 30 分钟，省流量也省高德配额。
 - **列表渲染**：长足迹册卡片启用 `content-visibility: auto`，视口外卡片跳过布局绘制。
 
@@ -221,7 +227,7 @@ $env:PORT="3101"; $env:HOST="127.0.0.1"; $env:DATA_DIR="$env:TEMP\manji-api-data
 node --disable-warning=ExperimentalWarning server/src/index.js   # 另开终端保持运行
 $env:APP_URL="http://127.0.0.1:3101"; $env:UPLOADS_DIR="$env:TEMP\manji-api-uploads"; $env:EMAIL_TEST_SINK="$env:TEMP\manji-api-codes.log"
 node scripts/api-check.mjs
-# 覆盖 80 项：邮箱验证码发送/冷却/Retry-After、注册、邮箱找回、更换邮箱、修改密码与旧会话失效、
+# 覆盖邮箱和照片读写等接口：邮箱验证码发送/冷却/Retry-After、注册、邮箱找回、更换邮箱、修改密码与旧会话失效、
 # 连线默认值/单条开关/编辑保留/批量保存/越权校验、缩略图落盘、非法日期清理、编辑超 10 张回滚、
 # 越权 404、删除清理文件、搜索缓存、登录限流 429 等
 ```
@@ -280,13 +286,22 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 
 更新版本：本地重新 `npm --prefix client run build` → 打包上传并覆盖 `/opt/shanhaiji/client/dist` 与必要的 `server/src` 文件（保留 `.env`、`server/data`、`server/uploads`）→ 如依赖有变化在 `/opt/shanhaiji/server` 执行 `npm install --omit=dev` → `sudo systemctl restart shanhaiji`。
 
+## 网页版照片迁移与回滚
+
+使用私有桶，在服务器的受保护环境文件中设置上表变量。仅授予所需前缀的读、写、删除权限。不要为上传目录设置绕过应用的 Nginx 静态映射。数据库继续保存文件名、所有者关系、排序和大小。
+
+1. 在独立数据库、上传目录与 `manji-test/` 下的随机前缀运行接口测试。确认授权读写、匿名和跨账号拒绝、换图和删除均正常。测试验证码写入本地测试文件。
+2. 使用 SQLite 在线备份或停服备份，检查数据库完整性，同时复制上传目录。运行 `node server/scripts/migrate-photos.mjs --to-cos`。脚本只复制有数据库引用的对象，核对大小、SHA-256 和匿名拒绝，保留本地原件。目标同名内容不一致时停止。
+3. 暂停写入，再次同步并执行 `node server/scripts/migrate-photos.mjs --verify`。确认通过后启用 `PHOTO_STORAGE=cos` 并重启。单次上传先写临时文件，远端写入完成后再提交 SQLite。删除任务与数据库变更同时提交，未完成的任务按存储位置在 `photo_cleanup` 中排队重试。
+4. 回滚存储时暂停写入，保留当前 SQLite，带原 COS 配置执行 `node server/scripts/migrate-photos.mjs --to-local` 补齐新增照片。验证通过后改回 `PHOTO_STORAGE=local` 并重启。访问控制在两种模式都生效。恢复失败时保留当前配置和备份，避免用旧快照覆盖新记录。
+
 ## 桌面本地版（Electron）
 
 想让数据只存在自己电脑上、不经过服务器时，可用 Windows 本地版：入口在 `desktop/`，详见 [desktop/README.md](desktop/README.md)。
 
 - 双击即用，无需安装 Node / 数据库 / 浏览器；所有足迹与照片保存在本机
 - 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
-- 产物：`desktop/release/Manji-1.0.13-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
+- 产物：`desktop/release/Manji-1.0.14-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
 - 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
 
 ## 已知限制与后续可以做的
@@ -294,5 +309,5 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 - 高德底图瓦片为公开瓦片地址，适合个人自用；如果公开部署或访问量较大，建议换成高德 JS API 或正式授权的底图服务，并遵守高德服务条款。
 - 网页版支持邮箱注册、登录、找回密码与换绑。桌面版无需登录，足迹和照片保存在本机，与网页数据相互独立。
 - 邮件验证码依赖 163 邮箱 SMTP；如果发件邮箱授权码失效、发信量超限或服务器出网受限，用户会看到「验证码邮件发送失败」，此时可用站长命令行 `reset-password.mjs` 兜底。
-- 照片为本地磁盘存储，迁移或备份时请同时备份 `server/data/` 与 `server/uploads/`。
+- 本地存储应同时备份数据库和上传目录。COS 模式下还要备份桶中对象，旧磁盘副本不包含切换后新增的照片。
 - 可以继续扩展：导出 / 导入 GPX 或 GeoJSON、按城市聚合的「点亮中国」地图、足迹分享链接、PWA 离线缓存。

@@ -1,7 +1,10 @@
+import { retirePhotos, drainCleanup } from './photos.js';
+
 // 沿用旧库的外键。每本足迹册保留原 user_id，切换时只改偏好，不移动照片或足迹。
 export function openLocalBooks(db) {
   db.exec('CREATE TABLE IF NOT EXISTS local_book (slot INTEGER PRIMARY KEY CHECK(slot = 1), book_id INTEGER NOT NULL)');
-  const books = db.prepare('SELECT id, username AS name FROM users ORDER BY id').all();
+  const list = db.prepare('SELECT id, username AS name FROM users ORDER BY id');
+  const books = list.all();
   if (!books.length) {
     const name = '我的足迹';
     const row = db.prepare("INSERT INTO users (username, password_hash, created_at) VALUES (?, '', ?)")
@@ -21,8 +24,70 @@ export function openLocalBooks(db) {
     current = book;
   }
 
+  function state() {
+    const counts = db.prepare(`SELECT COUNT(DISTINCT f.id) AS footprints, COUNT(p.id) AS photos
+      FROM footprints f LEFT JOIN photos p ON p.footprint_id=f.id WHERE f.user_id=?`).get(current.id);
+    return { books, current, ...counts };
+  }
+
+  function nameOf(req, res) {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name || Array.from(name).length > 32 || /[\x00-\x1f]/.test(name)) {
+      res.status(400).json({ error: '请输入 1–32 个字符的足迹册名称' });
+      return;
+    }
+    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(name)) {
+      res.status(409).json({ error: '已有同名足迹册，请换个名称' });
+      return;
+    }
+    return name;
+  }
+
   return {
-    state: () => ({ books, current }),
+    state,
+    create(req, res) {
+      const name = nameOf(req, res);
+      if (!name) return;
+      const result = db.prepare("INSERT INTO users (username,password_hash,created_at) VALUES (?, '', ?)")
+        .run(name, new Date().toISOString());
+      const book = { id: Number(result.lastInsertRowid), name };
+      books.push(book);
+      select(book);
+      res.status(201).json(state());
+    },
+    rename(req, res) {
+      if (Number(req.params.id) !== current.id) return res.status(409).json({ error: '足迹册已切换' });
+      const name = nameOf(req, res);
+      if (!name) return;
+      db.prepare('UPDATE users SET username=? WHERE id=?').run(name, current.id);
+      current.name = name;
+      res.json(state());
+    },
+    async remove(req, res) {
+      if (books.length <= 1) return res.status(409).json({ error: '至少保留一本足迹册' });
+      const { footprints, photos } = state();
+      if (Number(req.params.id) !== current.id || req.body?.name !== current.name ||
+          req.body.footprints !== footprints || req.body.photos !== photos) {
+        return res.status(409).json({ error: '名称或记录数量已变化，请刷新后确认' });
+      }
+      const index = books.indexOf(current);
+      const next = books[index + 1] || books[index - 1];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        retirePhotos(db.prepare(`SELECT p.filename, p.thumb_filename FROM photos p
+          JOIN footprints f ON f.id=p.footprint_id WHERE f.user_id=?`).all(current.id));
+        db.prepare('DELETE FROM users WHERE id=?').run(current.id);
+        db.prepare('UPDATE local_book SET book_id=? WHERE slot=1').run(next.id);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      books.splice(index, 1);
+      current = next;
+      await drainCleanup();
+      res.json(state());
+    },
     switchBook(req, res) {
       const book = find(req.body?.id);
       if (!book) return res.status(400).json({ error: '找不到本地足迹册' });

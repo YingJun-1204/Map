@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import BookMenu from './components/BookMenu.vue';
 import MapView from './components/MapView.vue';
 import SearchBar from './components/SearchBar.vue';
 import FootprintPanel from './components/FootprintPanel.vue';
@@ -977,17 +978,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </button>
         <button v-else type="button" class="avatar-btn" :class="{ 'demo-avatar': isDemo }" :title="isDemo ? '体验账号 demo' : user.username" @click="menuOpen = !menuOpen">{{ isDemo ? '体验中' : user.username.slice(0, 1).toUpperCase() }}</button>
         <transition name="drop">
-          <div v-if="menuOpen" class="user-menu">
+          <div v-if="menuOpen" class="user-menu" :class="{ 'books-menu': desktop }">
             <div class="um-name">{{ desktop ? '本地足迹册' : user.username }}</div>
-            <template v-if="desktop">
-              <div class="um-sub">数据仅保存在这台电脑上</div>
-              <label v-if="config.localBooks.books.length > 1" class="field book-switch">
-                <span class="field-label">切换足迹册</span>
-                <select :value="user.id" :disabled="switchingBook" @change="switchBook(Number($event.target.value))">
-                  <option v-for="book in config.localBooks.books" :key="book.id" :value="book.id">{{ book.name }}</option>
-                </select>
-              </label>
-            </template>
+            <BookMenu v-if="desktop" :state="config.localBooks" :count="footprints.length"
+              :photos="storage?.photoCount" :switching="switchingBook" @switch="switchBook"
+              @renamed="config.localBooks = $event; user = $event.current" />
             <div v-else-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
             <div v-if="isDemo" class="um-sub">体验数据只在当前页面可见，刷新或退出后清空。</div>
             <div v-else-if="!desktop" class="um-sub">已登录 · 足迹云端同步</div>
