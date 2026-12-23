@@ -1283,7 +1283,7 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
 .field-label { font-size: 12.5px; color: var(--ink-2); font-weight: 600; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .field-label i { color: var(--danger); font-style: normal; }
 .field-label em { font-style: normal; font-weight: 400; color: var(--ink-soft); font-size: 11.5px; }
-.field input, .field textarea {
+.field input, .field textarea, .email-row select, .book-switch select {
   width: 100%;
   border: 1px solid var(--line-strong);
   background: var(--surface-2);
@@ -1295,12 +1295,17 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 .field input::placeholder, .field textarea::placeholder { color: var(--ink-soft); opacity: 0.75; }
-.field input:focus, .field textarea:focus {
+.field input:focus, .field textarea:focus, .email-row select:focus, .book-switch select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(217, 112, 63, 0.15);
   background: var(--surface);
 }
 .field textarea { resize: vertical; min-height: 96px; line-height: 1.7; }
+.book-switch { margin-top: 12px; }
+.book-switch select { cursor: pointer; }
+.email-row { display: flex; align-items: stretch; gap: 6px; }
+.email-row input { min-width: 0; flex: 1; }
+.email-row select { width: auto; max-width: 50%; padding-inline: 7px; cursor: pointer; }
 .field-row { display: flex; gap: 14px; align-items: flex-start; }
 .field-date { flex: 0 0 148px; }
 
@@ -1935,7 +1940,7 @@ html.dark .detail-route-act { background: rgba(255, 255, 255, 0.08); }
 .code-row { display: flex; align-items: stretch; gap: 8px; }
 .code-row input { flex: 1 1 auto; width: auto; min-width: 0; letter-spacing: 0.12em; }
 .code-btn { flex-shrink: 0; width: auto; min-width: 104px; padding: 0 12px; font-size: 12.5px; }
-.auth-code-hint { color: #2f7a5e; margin-top: -3px; }
+.auth-code-hint { overflow-wrap: anywhere; color: #2f7a5e; margin-top: -3px; }
 .auth-local-warn {
   margin: 0;
   padding: 9px 11px;

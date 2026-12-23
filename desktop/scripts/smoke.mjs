@@ -1,5 +1,5 @@
 // 桌面端冒烟测试：用 Electron 真实启动本地版（开发目录），通过 CDP 检查界面与核心接口：
-// 品牌显示 → 注册 → 带图创建足迹 → 图片可访问 → 数据确实落在本地数据目录 → 高德搜索可用。
+// 品牌显示 → 免登录 → 带图创建足迹 → 图片可访问 → 数据确实落在本地数据目录 → 高德搜索可用。
 // 使用临时数据目录，不会污染 %APPDATA%\Manji。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,6 +26,48 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const childEnv = { ...process.env, MANJI_DEBUG_PORT: String(debugPort), MANJI_DEVTOOLS: '', MANJI_DATA_DIR: dataDir, MANJI_DISABLE_UPDATE: '1' };
 
+async function waitForPage() {
+  for (let i = 0; i < 120; i += 1) {
+    await sleep(250);
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+      const target = list.find((t) => t.type === 'page' && t.url.startsWith('http://127.0.0.1:'));
+      if (target) return target;
+    } catch { /* still starting */ }
+  }
+  throw new Error('Electron 页面未就绪');
+}
+
+// 可选：在同一个全新临时目录里先用旧客户端创建两本册子和一张照片。
+const legacyExe = process.env.MANJI_LEGACY_EXE;
+if (legacyExe) {
+  const old = spawn(legacyExe, [], { cwd: path.dirname(legacyExe), env: childEnv, stdio: 'ignore' });
+  try {
+    const { url } = await waitForPage();
+    let cookie;
+    for (const username of ['空白册', '旧旅行']) {
+      const res = await fetch(new URL('/api/auth/register', url), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'legacy1234' }),
+      });
+      if (!res.ok) throw new Error('旧版注册失败');
+      cookie = res.headers.get('set-cookie').split(';')[0];
+    }
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ title: '旧照片', lat: '30', lng: '120', inRoute: 'false' })) fd.append(k, v);
+    for (const [field, dir] of [['photos', ''], ['thumbs', 'thumbs']]) {
+      const img = fs.readFileSync(path.join(desktopDir, '../server/seed/photos', dir, 'xihu.jpg'));
+      fd.append(field, new File([img], 'xihu.jpg', { type: 'image/jpeg' }));
+    }
+    const res = await fetch(new URL('/api/footprints', url), { method: 'POST', headers: { Cookie: cookie }, body: fd });
+    if (!res.ok) throw new Error('旧版创建足迹失败');
+    step('旧版创建两个账号及带图足迹');
+  } finally {
+    spawnSync('taskkill', ['/pid', String(old.pid), '/T', '/F'], { stdio: 'ignore' });
+    await sleep(1000);
+  }
+}
+
 const child = smokeExe
   ? spawn(smokeExe, [], { cwd: path.dirname(smokeExe), env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
   : spawn(electronPath, ['.'], { cwd: desktopDir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -36,15 +78,7 @@ child.stderr.on('data', (d) => { logs += d.toString(); });
 let ws;
 try {
   // 等待 Electron 页面目标就绪
-  let target = null;
-  for (let i = 0; i < 120 && !target; i += 1) {
-    await sleep(250);
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-      target = list.find((t) => t.type === 'page' && t.url.startsWith('http://127.0.0.1:'));
-    } catch { /* 还没起来 */ }
-  }
-  if (!target) throw new Error(`Electron 页面未就绪。日志：\n${logs.slice(-1500)}`);
+  const target = await waitForPage();
   ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
 
@@ -84,15 +118,6 @@ try {
     const r = await send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(shotsDir, name), Buffer.from(r.data, 'base64'));
   };
-  const setInput = (selector, value, index = 0) => evaluate(`(() => {
-    const el = document.querySelectorAll(${JSON.stringify(selector)})[${index}];
-    if (!el) throw new Error('input not found: ' + ${JSON.stringify(selector)} + '[' + ${index} + ']');
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, ${JSON.stringify(value)});
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return true;
-  })()`);
-  
   await send('Runtime.enable');
   await send('Page.enable');
   await waitFor("document.readyState === 'complete' && !!document.querySelector('.brand-seal')", 20000, '页面加载');
@@ -116,6 +141,22 @@ try {
   const initialConfig = await evaluate("fetch('/api/config').then(r => r.json())");
   if (!initialConfig.keySettingsEnabled || initialConfig.demoEnabled || initialConfig.emailEnabled) {
     throw new Error('桌面版应支持本机 Key 设置且不提供网页体验账号或邮箱注册');
+  }
+  if (legacyExe) {
+    const { books, current } = initialConfig.localBooks;
+    if (books.length !== 2 || current.name !== '旧旅行') throw new Error('升级后未选中最近使用的足迹册');
+    const original = await evaluate("fetch('/api/footprints').then(r=>r.json()).then(r=>r.footprints[0])");
+    if (original?.title !== '旧照片' || original.inRoute || !original.photos[0]?.url ||
+        !await evaluate(`fetch(${JSON.stringify(original.photos[0].url)}).then(r=>r.ok)`)) throw new Error('旧足迹、照片或连线异常');
+    await evaluate("document.querySelector('.local-books').click()");
+    await waitFor("document.querySelector('.book-switch select')", 4000, '足迹册下拉');
+    await evaluate("(() => {const s = document.querySelector('.book-switch select'); s.selectedIndex=0; s.dispatchEvent(new Event('change'));})()");
+    await waitFor("document.querySelector('.local-books') && document.body.innerText.includes('标记第一站')", 10000, '切换至空白册');
+    const other = await evaluate("fetch('/api/config').then(r=>r.json()).then(r=>r.localBooks.current)");
+    if (other.name !== '空白册') throw new Error('未切换至空白册');
+    const stale = await evaluate(`fetch('/api/footprints', {headers:{'X-Manji-Book':'${current.id}'}}).then(r=>r.status)`);
+    if (stale !== 409) throw new Error('旧册请求没有失效');
+    step('旧版足迹、照片、连线完整，切换后数据独立');
   }
   const { usingDefaultKey } = initialConfig;
   const settingsFile = path.join(dataDir, 'data', 'settings.json');
@@ -266,13 +307,13 @@ try {
   if (search.provider !== provider || !search.results?.[0]?.name?.includes('西湖')) throw new Error(`搜索异常: ${JSON.stringify(search).slice(0, 200)}`);
   step(`搜索正常: ${search.results[0].name}（${search.results[0].city}）`);
 
-  // 注册本地账号（本地版强制关闭邮箱，使用用户名 + 密码）
-  const username = `smoke_${Date.now().toString(36)}`;
-  const reg = await evaluate(`fetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '${username}', password: 'smoke1234' }) }).then(async (r) => ({ status: r.status, body: await r.json() }))`);
-  const me = await evaluate("fetch('/api/auth/me').then(r => r.json())");
-  if (reg.status !== 201 || me.user?.username !== username || me.user?.email !== '') throw new Error(`注册后未登录: ${JSON.stringify({ reg, me })}`);
-  if ('recoveryCode' in (reg.body || {})) throw new Error(`本地版注册不应返回恢复码: ${JSON.stringify(reg.body)}`);
-  step(`本地账号注册并登录: ${username}（本机账号，无邮箱、无恢复码）`);
+  if (!initialConfig.localBooks?.current || await evaluate("!!document.querySelector('.nav-login, .auth-card, .avatar-btn')")) {
+    throw new Error('桌面版应直接打开足迹册');
+  }
+  const accountRoutes = await evaluate(`Promise.all(['auth/login','auth/register','auth/local-reset-password','account/password','auth/logout'].map(p => fetch('/api/'+p,{method:'POST'}).then(r => r.status)))`);
+  if (accountRoutes.some(status => status !== 404)) throw new Error('桌面版不应启用账号接口');
+  if ((await fetch(new URL('/api/footprints', brand.href))).status !== 403) throw new Error('外部请求不应读取本机数据');
+  step('免登录进入本地足迹册，账号接口关闭，拒绝窗口外部读取');
 
   // 健壮性：空字符串坐标（Number('') === 0）不能被当成合法的 0,0 坐标
   const badCoord = await evaluate("(() => { const fd = new FormData(); fd.append('title', '非法坐标'); fd.append('lat', ''); fd.append('lng', ''); return fetch('/api/footprints', { method: 'POST', body: fd }).then(async r => ({ status: r.status, body: await r.json() })); })()");
@@ -313,7 +354,7 @@ try {
   const dbFile = path.join(dataDir, 'data', 'travel.db');
   const uploadFiles = fs.readdirSync(path.join(dataDir, 'uploads'));
   if (!fs.existsSync(dbFile)) throw new Error(`数据库未写入 ${dbFile}`);
-  if (uploadFiles.length !== 2) throw new Error(`上传目录文件数异常: ${uploadFiles.length}`);
+  if (uploadFiles.length !== (legacyExe ? 4 : 2)) throw new Error(`上传目录文件数异常: ${uploadFiles.length}`);
   step(`数据落盘: ${dbFile}（${fs.statSync(dbFile).size} 字节） + uploads/ 共 ${uploadFiles.length} 个文件`);
 
   // 刷新页面，足迹出现在地图与列表中
@@ -327,16 +368,17 @@ try {
   // 容量显示：接口返回 500MB 配额与已用空间，用户菜单展示进度条
   const st = await evaluate("fetch('/api/account/storage').then(r => r.json())");
   if (!(st.usedBytes > 0) || st.quotaBytes !== 500 * 1024 * 1024 || !(st.percent > 0)) throw new Error(`容量接口异常: ${JSON.stringify(st)}`);
-  await evaluate("document.querySelector('.avatar-btn').click()");
+  await evaluate("document.querySelector('.local-books').click()");
   await waitFor("document.querySelector('.um-storage')", 5000, '用户菜单容量显示');
   const menuText = await evaluate("document.querySelector('.user-menu')?.innerText || ''");
   const barWidth = await evaluate("document.querySelector('.um-bar i')?.style.width || ''");
   const menuHasUpdate = await evaluate("!!document.querySelector('.user-menu .um-update')");
+  if (/登录|注册|账号与安全/.test(menuText)) throw new Error('本地菜单不应显示账号功能');
   if (!menuText.includes('存储空间') || !menuText.includes('500 MB') || !barWidth) throw new Error(`容量显示异常: ${JSON.stringify({ menuText, barWidth })}`);
   if (menuHasUpdate) throw new Error('版本更新入口已迁移到设置，不应再出现在用户菜单');
   await sleep(300);
   await screenshot('desktop-storage-menu.png');
-  await evaluate("document.querySelector('.avatar-btn').click()");
+  await evaluate("document.querySelector('.local-books').click()");
   step(`用户菜单显示存储容量（${(st.usedBytes / 1024 / 1024).toFixed(1)} MB / 500 MB）`);
 
   // —— 点亮足迹：不自动放大，保持当前缩放并展示预览弹窗；「查看详情」后才放大到街道级 ——
@@ -391,93 +433,6 @@ try {
   if (createdDetail.selectedPins < 1 || createdDetail.popup) throw new Error(`查看详情后状态异常: ${JSON.stringify(createdDetail)}`);
   await screenshot('desktop-created-detail.png');
   step(`点亮后点击「查看详情」打开详情面板并放大到街道级（z=${createdDetail.zoom}）`);
-
-  // —— 账号与安全：本地账号说明 + 修改密码 → 退出登录 → 本机重置密码 → 自动登录 ——
-  await evaluate("document.querySelector('.avatar-btn').click()");
-  await waitFor("document.querySelector('.um-security')", 5000, '用户菜单中的账号与安全入口');
-  const securityEntryText = await evaluate("document.querySelector('.um-security')?.textContent || ''");
-  if (!securityEntryText.includes('账号与安全')) throw new Error(`账号与安全入口异常: ${securityEntryText}`);
-  await evaluate("document.querySelector('.um-security').click()");
-  await waitFor("document.querySelector('.account-security-card') && document.querySelector('.as-status.ok')", 8000, '账号与安全弹窗');
-  const securityText = await evaluate("document.querySelector('.account-security-card')?.innerText || ''");
-  if (!securityText.includes('修改密码') || !securityText.includes('本地账号') || !securityText.includes(username) || !securityText.includes('忘记密码')) {
-    throw new Error(`账号与安全弹窗内容异常: ${securityText.slice(0, 260)}`);
-  }
-  if (securityText.includes('密码恢复码') || securityText.includes('登录邮箱')) {
-    throw new Error(`桌面本地版不应展示恢复码或邮箱设置: ${securityText.slice(0, 260)}`);
-  }
-
-  // 当前密码错误：弹窗内提示，不修改密码
-  await setInput('.account-security-card .as-form input[autocomplete="current-password"]', 'wrongpass1');
-  await setInput('.account-security-card .as-form input[autocomplete="new-password"]', 'smoke5678', 0);
-  await setInput('.account-security-card .as-form input[autocomplete="new-password"]', 'smoke5678', 1);
-  await evaluate("document.querySelector('.as-save-pwd').click()");
-  await waitFor("document.querySelector('.account-security-card .form-error')", 5000, '修改密码错误提示');
-  const pwdErrText = await evaluate("document.querySelector('.account-security-card .form-error')?.textContent || ''");
-  if (!pwdErrText.includes('当前密码不正确')) throw new Error(`修改密码错误提示异常: ${pwdErrText}`);
-
-  // 当前密码正确：修改成功，接口校验旧密码失效、新密码可登录
-  await setInput('.account-security-card .as-form input[autocomplete="current-password"]', 'smoke1234');
-  await evaluate("document.querySelector('.as-save-pwd').click()");
-  await waitFor("document.querySelector('.account-security-card .form-ok')", 8000, '修改密码成功提示');
-  const pwdApi = await evaluate(`(async () => {
-    const call = (password) => fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '${username}', password }) });
-    const oldRes = await call('smoke1234');
-    const newRes = await call('smoke5678');
-    const meRes = await fetch('/api/auth/me').then((r) => r.json());
-    return { oldStatus: oldRes.status, newStatus: newRes.status, me: meRes.user };
-  })()`);
-  if (pwdApi.oldStatus !== 401 || pwdApi.newStatus !== 200 || pwdApi.me?.username !== username) {
-    throw new Error(`修改密码接口联动异常: ${JSON.stringify(pwdApi)}`);
-  }
-  await sleep(300);
-  await screenshot('desktop-account-security.png');
-  step('账号与安全：本地版展示本地账号说明，修改密码成功，旧密码失效、新密码可登录');
-
-  await evaluate("document.querySelector('.as-done-btn').click()");
-  await waitFor("!document.querySelector('.account-security-card')", 3000, '关闭账号与安全弹窗');
-
-  // 退出登录后通过「忘记密码？」在本机直接重置密码
-  await evaluate("document.querySelector('.avatar-btn').click()");
-  await waitFor("document.querySelector('.um-logout')", 4000, '退出登录按钮');
-  await evaluate("document.querySelector('.um-logout').click()");
-  await waitFor("!document.querySelector('.avatar-btn') && !!document.querySelector('.nav-login')", 6000, '退出登录');
-  await evaluate("document.querySelector('.nav-login').click()");
-  await waitFor("document.querySelector('.auth-card .auth-forgot')", 5000, '登录弹窗');
-  await evaluate("document.querySelector('.auth-card .auth-forgot').click()");
-  await waitFor("document.querySelector('.auth-card .auth-local-warn')", 5000, '忘记密码表单（本地重置）');
-  const forgotText = await evaluate("document.querySelector('.auth-card')?.innerText || ''");
-  if (!forgotText.includes('重置本机账号密码') || !forgotText.includes('无需邮箱验证') || !forgotText.includes('重置密码并登录')) {
-    throw new Error(`本地重置密码表单内容异常: ${forgotText.slice(0, 200)}`);
-  }
-
-  // 不存在的用户名：提示错误，不离开表单
-  await setInput('.auth-card input[autocomplete="username"]', 'no_such_local_user');
-  await setInput('.auth-card input[autocomplete="new-password"]', 'smoke9999', 0);
-  await setInput('.auth-card input[autocomplete="new-password"]', 'smoke9999', 1);
-  await evaluate("document.querySelector('.auth-submit').click()");
-  await waitFor("document.querySelector('.auth-card .form-error')", 5000, '本地重置用户名不存在提示');
-  const localResetErr = await evaluate("document.querySelector('.auth-card .form-error')?.textContent || ''");
-  if (!localResetErr.includes('用户名不存在')) throw new Error(`本地重置错误提示异常: ${localResetErr}`);
-
-  // 正确用户名：重置成功并自动登录
-  await setInput('.auth-card input[autocomplete="username"]', username);
-  await sleep(250);
-  await screenshot('desktop-local-reset.png');
-  await evaluate("document.querySelector('.auth-submit').click()");
-  await waitFor("!document.querySelector('.auth-card') && !!document.querySelector('.avatar-btn')", 10000, '本地重置成功并自动登录');
-  const resetApi = await evaluate(`(async () => {
-    const call = (password) => fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '${username}', password }) });
-    const meRes = await fetch('/api/auth/me').then((r) => r.json());
-    const oldRes = await call('smoke5678');
-    const newRes = await call('smoke9999');
-    return { me: meRes.user, oldStatus: oldRes.status, newStatus: newRes.status };
-  })()`);
-  if (resetApi.me?.username !== username || resetApi.me?.email !== '' || resetApi.oldStatus !== 401 || resetApi.newStatus !== 200) {
-    throw new Error(`本地重置密码接口联动异常: ${JSON.stringify(resetApi)}`);
-  }
-  await waitFor("document.querySelectorAll('.fp-pin').length > 0", 10000, '重置登录后足迹加载');
-  step('忘记密码：本地版直接重置本机账号密码成功、自动登录（无需邮箱与恢复码）');
 
   if (ownerKey) {
     // —— 清除自己的 Key → 回退默认 Key，刷新后不再重复弹出提醒（仅首次提醒） ——

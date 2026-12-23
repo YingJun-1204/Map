@@ -20,12 +20,6 @@ export function normalizeEmail(value) {
   return String(value ?? '').trim().toLowerCase();
 }
 
-/** 基础格式校验（不追求 RFC 全集，够用且不误伤常见邮箱） */
-export function isValidEmail(email) {
-  if (!email || email.length > 254) return false;
-  return /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(email);
-}
-
 function codeError(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }

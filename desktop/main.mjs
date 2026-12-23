@@ -290,14 +290,15 @@ async function startBackend() {
 
   const entry = pathToFileURL(path.join(APP_ROOT, 'server', 'src', 'index.js')).href;
   // 直接以模块方式在当前进程内启动后端（与网页版同一套 API）
-  await import(entry);
+  const { desktopToken } = await import(entry);
+  if (!desktopToken) throw new Error('本地足迹册未启动');
 
   const ok = await waitForServer(port);
   if (!ok) throw new Error('本地服务启动超时');
-  return port;
+  return { port, desktopToken };
 }
 
-function createWindow(port) {
+function createWindow({ port, desktopToken }) {
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -331,6 +332,15 @@ function createWindow(port) {
 
   // 本地服务只提供地图页面需要的定位权限，其余（摄像头、麦克风、通知、剪贴板读取等）一律拒绝
   const ses = session.defaultSession;
+  // 只向本窗口的回环服务附加临时凭据，不交给渲染进程或外部地图服务。
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = details.requestHeaders;
+    delete headers['X-Manji-Desktop'];
+    if (!win.isDestroyed() && details.webContentsId === win.webContents.id && sameOrigin(details.url)) {
+      headers['X-Manji-Desktop'] = desktopToken;
+    }
+    callback({ requestHeaders: headers });
+  });
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const requestingUrl = details?.requestingUrl || wc?.getURL?.() || '';
     callback(permission === 'geolocation' && sameOrigin(requestingUrl));
@@ -437,8 +447,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     try {
-      const port = await startBackend();
-      createWindow(port);
+      createWindow(await startBackend());
       createTray();
       initAutoUpdater();
       console.log(`[manji] 本地数据目录: ${dataRoot}${IS_PACKAGED ? '' : ' (dev)'}`);
