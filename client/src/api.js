@@ -9,11 +9,12 @@ async function parseResponse(res) {
   return data;
 }
 
-let localBookId;
+let bookId;
+const bookPath = window.manjiDesktop?.isDesktop ? '/api/local/book' : '/api/book';
 
 async function request(path, { method = 'GET', body } = {}) {
   const opts = { method, credentials: 'same-origin', headers: {} };
-  if (localBookId) opts.headers['X-Manji-Book'] = String(localBookId);
+  if (bookId) opts.headers['X-Manji-Book'] = String(bookId);
   if (body instanceof FormData) {
     opts.body = body;
   } else if (body !== undefined) {
@@ -37,11 +38,11 @@ export const api = {
   register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
   resetCode: (email) => request('/api/auth/reset-code', { method: 'POST', body: { email } }),
   resetPassword: (email, code, newPassword) => request('/api/auth/reset-password', { method: 'POST', body: { email, code, newPassword } }),
-  useBook: (id) => { localBookId = id; },
-  newBook: (name) => request('/api/local/books', { method: 'POST', body: { name } }),
-  renameBook: (id, name) => request(`/api/local/books/${id}`, { method: 'PATCH', body: { name } }),
-  deleteBook: (id, confirmation) => request(`/api/local/books/${id}`, { method: 'DELETE', body: confirmation }),
-  switchBook: (id) => request('/api/local/book', { method: 'POST', body: { id } }),
+  useBook: (id) => { bookId = id; },
+  newBook: (name) => request(bookPath + 's', { method: 'POST', body: { name } }),
+  renameBook: (id, name) => request(`${bookPath}s/${id}`, { method: 'PATCH', body: { name } }),
+  deleteBook: (id, confirmation) => request(`${bookPath}s/${id}`, { method: 'DELETE', body: confirmation }),
+  switchBook: (id) => request(bookPath, { method: 'POST', body: { id } }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   storage: () => request('/api/account/storage'),
   accountSecurity: () => request('/api/account/security'),

@@ -142,6 +142,71 @@ try {
   await browser.waitFor("document.querySelector('.nav-login') && !live.size && !document.querySelector('img[src^=blob]')");
   assert.deepEqual(browser.errors, []);
   console.log('✓ 详情和灯箱共享原图，删除和跨标签换号后释放私人照片');
+  // 以真实账号和免注册体验分别管理足迹册。浏览器保持原地图实例。
+  async function checkBooks(demo, total) {
+    const waitMenu = () => browser.waitFor("document.querySelector('.book-switch select')");
+    const click = selector => browser.click(selector);
+    const name = () => browser.eval("document.querySelector('.book-switch select').selectedOptions[0].textContent");
+    const open = async () => {
+      if (!await browser.eval("!!document.querySelector('.timeline-panel')")) await click('.top-actions .nav-btn');
+      await browser.waitFor("document.querySelector('.manage-books')");
+      await click('.manage-books');
+      await waitMenu();
+    };
+    const edit = async (action, value) => {
+      await click('.book-' + action);
+      await browser.waitFor("document.querySelector('.book-edit input')");
+      await browser.setInput('.book-edit input', value);
+      await click('.book-edit button[type=submit]');
+    };
+    await browser.waitFor("document.querySelector('.nav-badge')?.textContent.trim() === '" + total + "'");
+    await browser.eval("window.testMap=document.querySelector('.leaflet-container');true");
+    await open();
+    await sleep(350);
+    assert.equal(await name(), '我的足迹');
+    assert.ok(await browser.eval("document.querySelector('.book-remove').disabled"));
+    assert.ok(await browser.eval("document.querySelector('.web-books').getBoundingClientRect().left>=0"));
+    if (process.env.MANJI_SHOTS_DIR) await browser.screenshot(path.join(process.env.MANJI_SHOTS_DIR, demo ? 'demo-books.png' : 'web-books.png'));
+    await edit('create', '秋季旅行');
+    await browser.waitFor("!document.querySelector('.web-books,.nav-badge,.fp-pin,.cluster-badge,.journey-line')");
+    assert.ok(await browser.eval("window.testMap===document.querySelector('.leaflet-container')"));
+    if (!demo) await browser.reload();
+    await open();
+    assert.equal(await name(), '秋季旅行');
+    await click('.book-remove');
+    assert.ok(await browser.eval("document.querySelector('.book-danger').disabled && document.querySelector('.book-warning').textContent.includes('0 条足迹、0 张照片')"));
+    await browser.setInput('.book-edit input', '错误名称');
+    assert.ok(await browser.eval("document.querySelector('.book-danger').disabled"));
+    await click('.book-edit button[type=button]');
+    await edit('rename', '川西自驾');
+    await waitMenu();
+    assert.equal(await name(), '川西自驾');
+    await browser.eval("((selectBook)=>{ selectBook.selectedIndex=0; selectBook.dispatchEvent(new Event('change')); })(document.querySelector('.book-switch select')); true");
+    await browser.waitFor("!document.querySelector('.web-books') && document.querySelector('.nav-badge')?.textContent.trim() === '" + total + "'");
+    await open();
+    await click('.book-remove');
+    assert.ok(await browser.eval("document.querySelector('.book-danger').disabled"));
+    await browser.setInput('.book-edit input', '我的足迹');
+    await click('.book-danger');
+    await browser.waitFor("!document.querySelector('.web-books,.nav-badge,.fp-pin,.cluster-badge')");
+    await open();
+    assert.equal(await name(), '川西自驾');
+    assert.ok(await browser.eval("document.querySelector('.book-remove').disabled"));
+    await click('.avatar-btn');
+    await browser.waitFor("document.querySelector('.um-logout')");
+    assert.equal(await browser.eval("document.querySelector('.um-name').textContent.trim()"), demo ? 'demo' : 'demo@example.com');
+    await click('.um-logout');
+    await browser.waitFor("document.querySelector('.nav-login')");
+    console.log('✓ ' + (demo ? '手机体验' : '正式账号') + ' 新建、重命名、切换、删除确认及地图复用');
+  }
+  await browser.reload();
+  await checkBooks(false, 10);
+  await browser.setViewport(390, 844, true);
+  await browser.click('.onboarding .btn.primary');
+  await checkBooks(true, 11);
+  await browser.click('.onboarding .btn.primary');
+  await browser.waitFor("document.querySelector('.nav-badge')?.textContent.trim() === '11'");
+  assert.deepEqual(browser.errors, []);
 } finally {
   if (browser) await browser.close();
   server.kill();
