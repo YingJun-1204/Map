@@ -5,6 +5,7 @@ import { CATEGORIES, compressImage, todayStr } from '../utils.js';
 const MAX_PHOTOS = 10;
 
 const props = defineProps({
+  demo: { type: Boolean, default: false },
   mode: { type: String, default: 'add' }, // 'add' | 'edit'
   prefill: { type: Object, default: () => ({}) },
   footprint: { type: Object, default: null },
@@ -159,6 +160,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="modal-body">
+        <div v-if="demo" class="auth-hint">体验中 · 足迹和照片不会上传，刷新或退出后清空。</div>
         <label class="field">
           <span class="field-label">地点名称 <i>*</i></span>
           <input ref="titleEl" v-model="title" type="text" maxlength="60" placeholder="例如：西湖断桥、黄山光明顶" />
@@ -196,7 +198,7 @@ onBeforeUnmount(() => {
         </label>
 
         <div class="field">
-          <span class="field-label">照片 <em>{{ processing > 0 ? `正在处理 ${processing} 张…` : `已选 ${photoCount} / ${MAX_PHOTOS}，上传前自动压缩` }}</em></span>
+          <span class="field-label">照片 <em>{{ processing > 0 ? `正在处理 ${processing} 张…` : `已选 ${photoCount} / ${MAX_PHOTOS}，${demo ? "仅在本页预览" : "上传前自动压缩"}` }}</em></span>
           <div
             class="photo-edit-grid"
             :class="{ 'drag-over': dragActive }"

@@ -13,12 +13,14 @@ import KeyNoticeModal from './components/KeyNoticeModal.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import RouteModal from './components/RouteModal.vue';
 import { api } from './api.js';
+import { saveDemoFootprint, releaseDemoPhotos } from './demo.js';
 import { guessCategory, formatBytes, categoryLabel } from './utils.js';
 
 /* ------------------------------ state ------------------------------ */
 
 const mapRef = ref(null);
 const user = ref(null);
+const isDemo = computed(() => user.value?.demo === true);
 const booting = ref(true);
 const config = ref({
   searchProvider: 'photon',
@@ -28,6 +30,7 @@ const config = ref({
   hasCustomKey: false,
   maskedKey: '',
   emailEnabled: false,
+  demoEnabled: false,
 });
 const footprints = ref([]);
 const storage = ref(null); // { usedBytes, quotaBytes, unlimited, remainingBytes, percent, photoCount }
@@ -408,6 +411,7 @@ function switchAuth(mode) {
 }
 
 async function submitAuth({ mode, identifier, email, code, username, password, newPassword }) {
+  if (authBusy.value || booting.value || user.value) return;
   authBusy.value = true;
   authError.value = '';
   try {
@@ -426,15 +430,26 @@ async function submitAuth({ mode, identifier, email, code, username, password, n
     sessionEpoch += 1;
     user.value = res.user;
     ui.auth = false;
+    if (isDemo.value) {
+      storage.value = null;
+      footprints.value = sortFootprints(res.footprints);
+      toast('正在体验漫迹，刷新或退出后将清空修改');
+      return;
+    }
     if (mode === 'register') toast(`注册成功，欢迎 ${res.user.username}`, 'success');
     else if (mode === 'reset' || mode === 'local-reset') toast('密码已重置，已为你自动登录', 'success');
     else toast(`欢迎回来，${res.user.username}`, 'success');
     await Promise.all([loadFootprints(), loadStorage()]);
   } catch (e) {
     authError.value = e.message || '操作失败，请稍后再试';
+    if (!ui.auth) toast(authError.value, 'error');
   } finally {
     authBusy.value = false;
   }
+}
+
+function startDemo() {
+  return submitAuth({ mode: 'login', identifier: 'demo', password: 'demo' });
 }
 
 /* ---------------------- 账号与安全（改密 / 邮箱） ---------------------- */
@@ -462,7 +477,12 @@ function onUserUpdated(nextUser) {
 
 async function logout() {
   menuOpen.value = false;
-  try { await api.logout(); } catch { /* ignore */ }
+  const demo = isDemo.value;
+  if (demo) {
+    footprints.value.forEach((fp) => releaseDemoPhotos(fp.photos));
+  } else {
+    try { await api.logout(); } catch { /* ignore */ }
+  }
   sessionEpoch += 1;
   mapClickSeq += 1;
   user.value = null;
@@ -477,7 +497,8 @@ async function logout() {
   routeItemBusy.value = null;
   tempPin.value = null;
   addMode.value = false;
-  toast('已退出登录');
+  clearFilters();
+  toast(demo ? '已退出体验，临时修改已清空' : '已退出登录');
 }
 
 /* --------------------------- map & selection --------------------------- */
@@ -568,7 +589,7 @@ async function onMapClick({ lat, lng, zoom }) {
   selectedId.value = null;
   menuOpen.value = false;
   const seq = ++mapClickSeq;
-  if (!config.value.hasAmap) {
+  if (isDemo.value || !config.value.hasAmap) {
     tempPin.value = mapDraftFromReverse({ lat, lng, zoom: clickZoom, result: null });
     return;
   }
@@ -612,33 +633,43 @@ function closeForm() {
   formError.value = '';
 }
 
+function saveFootprint(payload) {
+  if (isDemo.value) {
+    const existing = footprints.value.find((fp) => fp.id === payload.id);
+    return { footprint: saveDemoFootprint(payload, existing) };
+  }
+  const fd = new FormData();
+  Object.entries(payload.fields).forEach(([k, v]) => {
+    fd.append(k, v == null ? '' : String(v));
+  });
+  payload.newFiles.forEach((n) => fd.append('photos', n.file, n.file.name));
+  // 缩略图必须与原图按下标一一对应，全部生成成功时才一起提交（否则服务端回退原图）
+  if (payload.newFiles.length && payload.newFiles.every((n) => n.thumb)) {
+    payload.newFiles.forEach((n, i) => fd.append('thumbs', n.thumb, `thumb-${i}.jpg`));
+  }
+
+  if (payload.mode === 'edit') {
+    fd.append('removePhotoIds', JSON.stringify(payload.removePhotoIds || []));
+    return api.updateFootprint(payload.id, fd);
+  }
+  return api.createFootprint(fd);
+}
+
 async function submitForm(payload) {
   formBusy.value = true;
   formError.value = '';
+  const epoch = sessionEpoch;
   try {
-    const fd = new FormData();
-    Object.entries(payload.fields).forEach(([k, v]) => {
-      fd.append(k, v == null ? '' : String(v));
-    });
-    payload.newFiles.forEach((n) => fd.append('photos', n.file, n.file.name));
-    // 缩略图必须与原图按下标一一对应，全部生成成功时才一起提交（否则服务端回退原图）
-    if (payload.newFiles.length && payload.newFiles.every((n) => n.thumb)) {
-      payload.newFiles.forEach((n, i) => fd.append('thumbs', n.thumb, `thumb-${i}.jpg`));
-    }
-
+    const { footprint, storage: st } = await saveFootprint(payload);
+    if (epoch !== sessionEpoch) return;
+    upsertFootprint(footprint);
+    if (st) storage.value = st;
     if (payload.mode === 'edit') {
-      fd.append('removePhotoIds', JSON.stringify(payload.removePhotoIds || []));
-      const { footprint, storage: st } = await api.updateFootprint(payload.id, fd);
-      upsertFootprint(footprint);
-      if (st) storage.value = st;
       selectedId.value = footprint.id;
       ui.form = null;
       toast('足迹已更新', 'success');
     } else {
-      const { footprint, storage: st } = await api.createFootprint(fd);
-      if (st) storage.value = st;
       if (hasFilter.value) clearFilters();
-      upsertFootprint(footprint);
       // 点亮后保持当前缩放：定位并展示预览弹窗，点「查看详情」再放大到街道级
       selectedId.value = null;
       ui.form = null;
@@ -678,8 +709,11 @@ async function deleteSelected() {
   const fp = selected.value;
   if (!fp) return;
   try {
-    const res = await api.deleteFootprint(fp.id);
-    if (res.storage) storage.value = res.storage;
+    if (isDemo.value) releaseDemoPhotos(fp.photos);
+    else {
+      const res = await api.deleteFootprint(fp.id);
+      if (res.storage) storage.value = res.storage;
+    }
     footprints.value = footprints.value.filter((f) => f.id !== fp.id);
     selectedId.value = null;
     ui.lightbox = null;
@@ -757,7 +791,7 @@ async function saveRouteSelection(ids) {
   if (routeBusy.value) return;
   routeBusy.value = true;
   try {
-    const res = await api.saveRoute(ids);
+    const res = isDemo.value ? { footprintIds: ids } : await api.saveRoute(ids);
     const selected = new Set(res.footprintIds || ids);
     footprints.value = footprints.value.map((f) => ({ ...f, inRoute: selected.has(f.id) }));
     ui.route = false;
@@ -776,7 +810,7 @@ async function toggleSelectedRoute() {
   const next = fp.inRoute === false;
   routeItemBusy.value = fp.id;
   try {
-    const res = await api.setFootprintRoute(fp.id, next);
+    const res = isDemo.value ? { footprint: { ...fp, inRoute: next } } : await api.setFootprintRoute(fp.id, next);
     upsertFootprint(res.footprint);
     toast(next ? '已加入旅行连线' : '已移出旅行连线', 'success');
   } catch (err) {
@@ -925,12 +959,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       </button>
 
       <template v-if="user">
-        <button type="button" class="avatar-btn" :title="user.username" @click="menuOpen = !menuOpen">{{ user.username.slice(0, 1).toUpperCase() }}</button>
+        <button type="button" class="avatar-btn" :class="{ 'demo-avatar': isDemo }" :title="isDemo ? '体验账号 demo' : user.username" @click="menuOpen = !menuOpen">{{ isDemo ? '体验中' : user.username.slice(0, 1).toUpperCase() }}</button>
         <transition name="drop">
           <div v-if="menuOpen" class="user-menu">
             <div class="um-name">{{ user.username }}</div>
             <div v-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
-            <div class="um-sub">已登录 · {{ config.keySettingsEnabled ? '数据保存在本机' : '足迹云端同步' }}</div>
+            <div v-if="isDemo" class="um-sub">体验数据只在当前页面可见，刷新或退出后清空。</div>
+            <div v-else class="um-sub">已登录 · {{ config.keySettingsEnabled ? '数据保存在本机' : '足迹云端同步' }}</div>
             <div v-if="storage" class="um-storage">
               <div class="um-storage-row">
                 <span>存储空间</span>
@@ -945,11 +980,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 {{ storage.percent >= 100 ? '空间已满，删除旧照片后才能继续上传' : '空间快满了，删除部分旧照片可释放容量' }}
               </p>
             </div>
-            <button type="button" class="um-action um-security" @click="openSecurity">
+            <button v-if="!isDemo" type="button" class="um-action um-security" @click="openSecurity">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.4 7.5 9.5 4.4-1.1 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="m9 12 2.2 2.2L15.2 10" /></svg>
               <span>账号与安全</span>
             </button>
-            <button type="button" class="um-logout" @click="logout">退出登录</button>
+            <button type="button" class="um-logout" @click="logout">{{ isDemo ? '退出体验' : '退出登录' }}</button>
           </div>
         </transition>
         <div v-if="menuOpen" class="menu-backdrop" @click="menuOpen = false"></div>
@@ -1014,9 +1049,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <h2 class="serif">把每一段旅程，钉在地图上</h2>
         <p>搜索地点、点亮足迹、上传照片、写下故事。登录后，你的足迹和照片只属于你自己。</p>
         <div class="ob-actions">
-          <button type="button" class="btn primary" @click="openAuth('register')">注册账号</button>
-          <button type="button" class="btn ghost" @click="openAuth('login')">我有账号，去登录</button>
+          <button v-if="config.demoEnabled" type="button" class="btn primary" :disabled="authBusy" @click="startDemo">免注册体验</button>
+          <button v-if="!config.demoEnabled || config.emailEnabled" type="button" class="btn" :class="config.demoEnabled ? 'ghost' : 'primary'" @click="openAuth('register')">注册账号</button>
+          <button type="button" class="btn ghost" @click="openAuth('login')">{{ config.demoEnabled ? '登录' : '我有账号，去登录' }}</button>
         </div>
+        <p v-if="config.demoEnabled" class="demo-note">体验时可自由编辑，刷新或退出后清空修改。</p>
       </div>
       <div v-else-if="!footprints.length" class="onboarding glass">
         <div class="ob-kicker serif">FIRST STOP</div>
@@ -1057,6 +1094,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
     <FootprintForm
       v-if="ui.form"
+      :demo="isDemo"
       :key="formSeq"
       :mode="ui.form.mode"
       :prefill="ui.form.prefill"
@@ -1079,6 +1117,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
     <AuthModal
       v-if="ui.auth"
+      :demo-enabled="config.demoEnabled"
+      @demo="startDemo"
       :mode="ui.authMode"
       :email-enabled="config.emailEnabled"
       :busy="authBusy"
@@ -1089,7 +1129,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     />
 
     <AccountSecurityModal
-      v-if="ui.security && user"
+      v-if="ui.security && user && !isDemo"
       :user="user"
       :email-enabled="config.emailEnabled"
       @close="closeSecurity"
