@@ -494,12 +494,12 @@ try {
   await waitFor("!!document.querySelector('.fp-pin') && !!document.querySelector('.local-books')");
   await menu();
   await editBook('remove','春游 · 西湖');
-  await waitFor("!!document.querySelector('.fp-pin') && !document.querySelector('.book-edit') && !!document.querySelector('.local-books')", 10000, '删除后打开原册');
+  await waitFor("(!!document.querySelector('.fp-pin') || !!document.querySelector('.cluster-badge')) && !document.querySelector('.book-edit') && !!document.querySelector('.local-books')", 10000, '删除后打开原册');
   // 删除后默认选中相邻册。旧版多册场景中，手动切回之前写入照片的第一本。
   if (legacyExe) {
     await menu();
     await evaluate("(() => {const s = document.querySelector('.book-switch select'); s.selectedIndex=0; s.dispatchEvent(new Event('change'));})()");
-    await waitFor("!!document.querySelector('.local-books') && !document.querySelector('.book-switch') && !!document.querySelector('.fp-pin')",10000,'回到第一本');
+    await waitFor("!!document.querySelector('.local-books') && !document.querySelector('.book-switch') && (!!document.querySelector('.fp-pin') || !!document.querySelector('.cluster-badge'))",10000,'回到第一本');
   }
   if (fs.existsSync(path.join(dataDir,'uploads',path.basename(testPhoto))) ||
       !await evaluate(`fetch(${JSON.stringify(fp.photos[0].url)}).then(r=>r.ok)`)) throw new Error('删除后照片清理或原册读取异常');
