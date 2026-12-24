@@ -1307,6 +1307,7 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
 }
 .form-card { max-width: 600px; }
 .stats-card { max-width: 560px; }
+.stats-card.conquest-card { max-width: 1200px; }
 .auth-card { max-width: 400px; padding: 26px 28px 22px; position: relative; overflow-y: auto; }
 
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -1506,6 +1507,57 @@ html.dark .year-bar { background: linear-gradient(to top, #e58a57, #f3b387); }
 .cat-bar { height: 100%; border-radius: 5px; min-width: 6px; transition: width 0.5s ease; }
 .cat-row-val { width: 22px; text-align: right; color: var(--ink-2); font-weight: 600; }
 .stats-empty { text-align: center; padding: 26px 10px 30px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.9; }
+
+/* 统计弹窗：徽章入口与小徽章展示 */
+.stats-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.medal-entry {
+  --m1: #7d5a35; --m2: #f0d4a4; --m3: #c79a5c;
+  --rib1: #b8694a; --rib2: #8f4a30;
+  width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform 0.18s ease, background 0.15s ease;
+}
+.medal-entry[data-level="1"] { --m1: #6f4a2b; --m2: #e6c18d; --m3: #b98450; --rib1: #a8684c; --rib2: #7e4834; }
+.medal-entry[data-level="2"] { --m1: #6f7880; --m2: #f4f6f7; --m3: #c3cbd1; --rib1: #d9703f; --rib2: #b2502a; }
+.medal-entry[data-level="3"] { --m1: #99701f; --m2: #fff0be; --m3: #e0b24c; --rib1: #c9502f; --rib2: #8c2f1a; }
+.medal-entry svg {
+  width: 34px; height: 38px; display: block;
+  filter: drop-shadow(0 3px 4px rgba(46, 33, 18, 0.28));
+}
+.medal-entry:hover { transform: translateY(-1px) rotate(-4deg) scale(1.06); }
+.medal-entry:active { transform: scale(0.95); }
+.medal-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.conquest-entry {
+  width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform 0.18s ease, background 0.15s ease;
+}
+.conquest-entry svg {
+  width: 37px; height: 37px; display: block;
+  filter: drop-shadow(0 3px 4px rgba(46, 33, 18, 0.3));
+}
+.conquest-entry:hover { transform: translateY(-1px) rotate(3deg) scale(1.06); background: var(--surface-2); }
+.conquest-entry:active { transform: scale(0.95); }
+.conquest-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.conquest-loading {
+  display: flex; align-items: center; justify-content: center; gap: 9px;
+  padding: 84px 20px 90px; color: var(--ink-soft); font-size: 12.5px; letter-spacing: 0.08em;
+}
+.conquest-loading i {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
+  animation: conquestSpin 0.8s linear infinite;
+}
+@keyframes conquestSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .conquest-loading i { animation: none; } }
+.badge-showcase {
+  padding: 0 22px 28px;
+  display: flex; flex-direction: column; align-items: center;
+  overflow-y: auto;
+}
+.badge-hint { margin: 0; font-size: 11.5px; color: var(--ink-soft); letter-spacing: 0.06em; }
 
 /* 登录 / 注册 */
 .auth-close { position: absolute; top: 14px; right: 14px; }
