@@ -2,8 +2,8 @@
 
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
 
-- 开源仓库：<https://github.com/YingJun-1204/Map>
-- 桌面安装包发布：<https://github.com/YingJun-1204/Map/releases>
+- 开源仓库：<https://github.com/YingJun-1204/MapAdv>
+- 桌面安装包发布：<https://github.com/YingJun-1204/MapAdv/releases>
 - 在线体验：<https://map.yingzhengyu.cn>
 
 ![首页总览](docs/screenshots/02-overview.png)
@@ -17,6 +17,7 @@
 - **标记足迹**：地图上直接点「＋」选点，或搜索选点；每条足迹包含标题、访问日期、类型（城市打卡 / 自然 / 人文 / 美食 / 住宿 / 其他）、地址、文字故事与多张照片。
 - **照片与图文**：最多 10 张照片，前端 Canvas 自动压缩到长边 1800px / JPEG 0.85 后再上传，同时生成约 25KB 的 420px 缩略图；地图标记、足迹册、照片九宫格只加载缩略图，详情大图与灯箱才加载原图，流量省下九成以上。详情面板支持灯箱查看大图、编辑、删除；无照片的足迹用类型 emoji 圆点展示。
 - **好看的标记与连线**：有照片的足迹显示为圆形照片徽章，密集时自动聚类；开启「连线」后，按访问日期顺序用动态虚线串起用户勾选参与连线的足迹，形成旅行轨迹。
+- **迷雾探索（可开关）**：地图左下角「迷雾」按钮切换，默认开启，状态记在 `localStorage` 的 `shj-fog`。参考《影之刃零》地图迷雾的观感，用原生 **WebGL Fragment Shader**（不引入 Three.js，浏览器不支持时降级为 Canvas 2D）绘制水墨立体云海：三层域扭曲云海叠加、不同尺度 / 流速 / 视差，`smoothstep` 塑成蓬松积云团块并用朝光方向导数做明暗体积；浅色主题是宣纸白 + 极淡青灰阴影，深色主题是墨黑黛蓝云底 + 月白受光亮边。已点亮区域对所有足迹做平滑并集 SDF，再用低频噪声扰动边缘得到云絮吞吐的不规则边界；新增足迹 / 开启迷雾时播放 1.8s「拨开云雾见月明」：涟漪微光 → 风场推开云雾（径向推力 + 涡流 + 月光透云亮边）→ 云散定型。渲染按 `min(devicePixelRatio, 1.5)` 输出，平移 / 缩放时把视口投影坐标传入 Shader，云海跟着地图走并带视差。实现见 `client/src/fogLayer.js`（全屏画布挂在 Leaflet 自定义 `fogPane`（z-index 350：瓦片之上、连线与标记之下），不拦截地图交互；足迹册筛选时只点亮当前筛选出的足迹）。
 - **足迹册**：左侧时间线按年份倒序排列，支持按年份和类型筛选并联动地图。
 - **旅行统计**：顶部展示足迹总数、去重后的到访城市数与到访省份数、照片数；下方按年份和按类型（按足迹条数）展示分布。
 - **用户系统（网页版）**：正式账号支持邮箱注册 / 登录 / 登出、修改密码、邮箱验证码找回密码、账号内更换登录邮箱；密码使用 scrypt 加盐哈希，验证码只保存带服务端密钥的 HMAC 且 10 分钟有效、用后即失效；JWT 存在 httpOnly Cookie 中（30 天）；修改或重置密码后通过令牌版本号让其他设备上的旧登录立即失效；正式账号只使用邮箱登录，数据按用户隔离。
@@ -99,6 +100,7 @@ Map/
 │  ├─ scale-ui-check.mjs   # 按地图尺度标点 UI 检查（城市直接记录 / 放大到街道后记录）
 │  ├─ route-ui-check.mjs   # 自由连线 UI 检查（弹窗勾选 / 保存 / 详情移出 / 表单加入）
 │  ├─ stats-ui-check.mjs   # 统计口径 UI 检查（到访城市去重 / 按类型按足迹条数）
+│  ├─ fog-ui-check.mjs     # 迷雾探索 UI 检查（点亮 / 平移对齐 / 开关持久化 / 深色 / 飞行）
 │  ├─ api-check.mjs        # 接口回归测试：邮箱验证码/注册/找回/更换邮箱/上传/缩略图/限流/缓存头
 │  └─ make-seed-thumbs.mjs # 为演示照片重新生成 420px 缩略图
 ├─ docs/
@@ -126,6 +128,7 @@ Map/
 │  │  ├─ App.vue           # 页面装配、状态管理、事件编排
 │  │  ├─ api.js            # 接口封装
 │  │  ├─ utils.js          # 日期、坐标、图片压缩等工具
+│  │  ├─ fogLayer.js       # 迷雾探索图层（原生 WebGL Shader 水墨立体云海 + 拨雾动画，2D 降级）
 │  │  ├─ styles.css        # 全部样式（含设计变量、亮暗主题、响应式）
 │  │  └─ components/
 │  │     ├─ MapView.vue       # Leaflet 地图、瓦片切换、聚类标记、轨迹线、定位
@@ -257,6 +260,12 @@ node scripts/route-ui-check.mjs
 node scripts/stats-ui-check.mjs
 ```
 
+迷雾探索界面检查（自启动隔离临时服务 + 无头 Edge，覆盖未登录全雾 → 点亮 11 处 → 拖拽平移画布对齐 → 关闭并刷新保持关闭 → 再开启 → 深色主题 → 飞行到单条足迹，并截图到 `docs/screenshots/22~24`）：
+
+```powershell
+node scripts/fog-ui-check.mjs
+```
+
 演示照片缩略图已随仓库提供（`server/seed/photos/thumbs/`）；如果替换了演示原图，可重新生成：
 
 ```bash
@@ -301,7 +310,7 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 
 - 双击即用，无需安装 Node / 数据库 / 浏览器；所有足迹与照片保存在本机
 - 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
-- 产物：`desktop/release/Manji-1.0.14-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
+- 产物：`desktop/release/Manji-1.1.0-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
 - 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
 
 ## 已知限制与后续可以做的

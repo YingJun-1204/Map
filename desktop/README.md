@@ -13,6 +13,7 @@
 - 升级时每个旧账号保留为一本本地足迹册，照片、足迹、连线保持独立。首次打开最近更新足迹的那本，之后记住上次选择。多个旧账号可在书本菜单里切换。
 - **共用电脑请留意**，使用同一个 Windows 用户的人都可以查看和修改这些足迹册。需要隔离数据时请使用各自的 Windows 用户。
 - **自由连线**：点地图左下角「连线」右侧滑杆按钮，可勾选哪些足迹参与连线（按访问日期从早到晚依次连接，至少 2 站）；详情面板和编辑表单里也能单独加入 / 移出连线。
+- **迷雾探索**：地图左下角「迷雾」按钮可开关（默认开启）。没去过的地方覆着 WebGL 实时渲染的水墨立体云海（成团积云、受光面与背光面、随地图平移缩放带视差），浅色是宣纸白 + 淡青灰，深色是墨黑黛蓝 + 月白亮边；新增足迹或开启迷雾时会播放 1.8 秒「拨开云雾见月明」：一圈涟漪微光后，风从落点向外把云团推开、翻卷，波前透出月光亮边，云散露出底图。
 - **旅行统计口径**：到访城市 / 到访省份按去重统计；按类型按足迹条数统计，原「城市」分类显示为「城市打卡」，避免混淆。
 - 数据位置：**安装版** `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片 + `data\settings.json` 自己的高德 Key）。
   - 换电脑或备份时，把整个 `%APPDATA%\Manji` 文件夹拷走即可。
@@ -33,7 +34,7 @@ desktop/
 │  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
 ├─ server/                 ← 同步生成，勿手改
 ├─ client/                 ← 同步生成，勿手改
-└─ release/                打包产物（Manji-1.0.14-Setup.exe 安装包）
+└─ release/                打包产物（Manji-1.1.0-Setup.exe 安装包）
 ```
 
 ## 开发与打包
@@ -54,7 +55,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist
-# 产物：release/Manji-1.0.14-Setup.exe（约 108 MB）
+# 产物：release/Manji-1.1.0-Setup.exe（约 108 MB）
 ```
 
 > 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。

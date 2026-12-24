@@ -3,6 +3,7 @@ import { bindPhoto, previewUrl, unbindPhoto } from '../photos.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import L from 'leaflet';
 import { MapTiles } from '../mapTiles.js';
+import { FogLayer } from '../fogLayer.js';
 import 'leaflet.markercluster';
 import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
 
@@ -10,6 +11,8 @@ const props = defineProps({
   footprints: { type: Array, default: () => [] },
   selectedId: { type: Number, default: null },
   mapStyle: { type: String, default: 'vector' },
+  theme: { type: String, default: 'light' },
+  fog: { type: Boolean, default: false },
   showRoute: { type: Boolean, default: true },
   addMode: { type: Boolean, default: false },
   tempPin: { type: Object, default: null }, // { lng, lat, name, address, city, province, category, source?, scope?, ... }
@@ -35,6 +38,7 @@ let clusterGroup = null;
 let routeCasing = null;
 let routeLine = null;
 let tempMarker = null;
+let fogLayer = null;
 let meMarker = null;
 let meCircle = null;
 const markers = new Map(); // id → L.Marker
@@ -385,6 +389,10 @@ onMounted(() => {
 
   setTiles(props.mapStyle);
 
+  fogLayer = new FogLayer(map, { theme: props.theme });
+  fogLayer.setPoints(props.footprints);
+  fogLayer.setEnabled(props.fog);
+
   clusterGroup = L.markerClusterGroup({
     showCoverageOnHover: false,
     spiderfyOnMaxZoom: true,
@@ -418,6 +426,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(initialFrame);
+  fogLayer?.destroy();
+  fogLayer = null;
   markers.clear();
   markerSig.clear();
   fpById.clear();
@@ -428,6 +438,9 @@ onBeforeUnmount(() => {
 });
 
 watch(() => props.mapStyle, (s) => setTiles(s));
+watch(() => props.fog, (on) => fogLayer?.setEnabled(on));
+watch(() => props.theme, (t) => fogLayer?.setTheme(t));
+watch(() => props.footprints, (list) => fogLayer?.setPoints(list));
 // 足迹数组每次变化都是新数组（新增/更新/删除/筛选都会替换），不必 deep 遍历；syncMarkers 内部再做增量 diff
 watch([() => props.footprints, () => props.tempPin?.footprintId ?? null], syncMarkers);
 watch([() => props.footprints, () => props.showRoute], renderRoute);

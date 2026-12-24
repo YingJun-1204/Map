@@ -149,6 +149,7 @@ const selectedId = ref(null);
 const theme = ref(localStorage.getItem('shj-theme') === 'dark' ? 'dark' : 'light');
 const mapStyle = ref(localStorage.getItem('shj-map-style') === 'satellite' ? 'satellite' : 'vector');
 const showRoute = ref(localStorage.getItem('shj-route') !== '0');
+const showFog = ref(localStorage.getItem('shj-fog') !== '0'); // 迷雾探索：默认开启，可随时收起
 const addMode = ref(false);
 const tempPin = ref(null);
 const flyTarget = ref(null);
@@ -266,6 +267,9 @@ const filteredFootprints = computed(() => !hasFilter.value ? footprints.value : 
 }));
 
 const routeSelectedCount = computed(() => footprints.value.reduce((n, f) => n + Number(f.inRoute !== false), 0));
+const fogLitCount = computed(() => filteredFootprints.value.reduce(
+  (n, f) => n + Number(Number.isFinite(f.lat) && Number.isFinite(f.lng)), 0,
+));
 const filterText = computed(() => [
   filters.year !== 'all' ? `${filters.year} 年` : '',
   filters.category !== 'all' ? categoryLabel(filters.category) : '',
@@ -929,6 +933,10 @@ function toggleMapStyle() {
   mapStyle.value = mapStyle.value === 'satellite' ? 'vector' : 'satellite';
 }
 
+function toggleFog() {
+  showFog.value = !showFog.value;
+}
+
 function onLocate() {
   menuOpen.value = false;
   const p = mapRef.value?.locateUser?.();
@@ -1045,6 +1053,7 @@ watch(theme, (t) => {
 }, { immediate: true });
 
 watch(mapStyle, (v) => localStorage.setItem('shj-map-style', v));
+watch(showFog, (v) => localStorage.setItem('shj-fog', v ? '1' : '0'));
 watch(showRoute, (v) => localStorage.setItem('shj-route', v ? '1' : '0'));
 
 /* ------------------------------ lifecycle ------------------------------ */
@@ -1104,6 +1113,8 @@ onBeforeUnmount(() => {
       :footprints="filteredFootprints"
       :selected-id="selectedId"
       :map-style="mapStyle"
+      :theme="theme"
+      :fog="showFog"
       :show-route="showRoute"
       :add-mode="addMode"
       :temp-pin="tempPin"
@@ -1234,7 +1245,28 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
         </button>
       </div>
+      <button
+        type="button"
+        class="tool-btn fog-btn"
+        :class="{ active: showFog }"
+        :aria-pressed="showFog"
+        :title="showFog ? '收起迷雾，查看完整地图' : '开启迷雾探索：走过的足迹会点亮四周'"
+        @click="toggleFog"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h9.2a2.6 2.6 0 1 0-2.4-3.6" /><path d="M3.2 12.5h16.6" /><path d="M6 16.5h9.2a2.6 2.6 0 1 1-2.4 3.6" /></svg>
+        <span>迷雾</span>
+      </button>
     </div>
+
+    <!-- 迷雾探索图例 -->
+    <transition name="drop">
+      <div v-if="showFog && !addMode" class="fog-legend glass" role="status">
+        <span class="fog-legend-dot" aria-hidden="true"></span>
+        <span>已点亮 <b>{{ fogLitCount }}</b> 处足迹</span>
+        <i aria-hidden="true">·</i>
+        <span class="fog-legend-dim">其余仍在雾中</span>
+      </div>
+    </transition>
 
     <!-- 右下角：定位 + 添加 -->
     <div class="fab-wrap">
