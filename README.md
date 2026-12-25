@@ -317,7 +317,7 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 
 - 双击即用，无需安装 Node / 数据库 / 浏览器；所有足迹与照片保存在本机
 - 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
-- 产物：`desktop/release/Manji-1.1.0-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
+- 产物：`desktop/release/Manji-1.1.1-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
 - 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
 
 ## 已知限制与后续可以做的
