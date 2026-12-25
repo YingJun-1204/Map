@@ -69,7 +69,7 @@ const statusTitle = computed(() => {
 });
 
 function openConsole() {
-  // Electron 中会被主进程拦截并交给系统浏览器打开（支持支付宝/淘宝扫码或手机号登录）
+  // Electron 中会被主进程拦截并交给系统浏览器打开（支持支付宝扫码或手机号登录）
   window.open(CONSOLE_URL, '_blank', 'noopener');
 }
 
@@ -229,7 +229,7 @@ onMounted(() => {
               </button>
             </div>
             <ol class="key-wizard-steps">
-              <li>在弹出的官方页面用<b>支付宝/淘宝扫码</b>或<b>手机号</b>登录（首次使用需完成个人开发者认证）。</li>
+              <li>在弹出的官方页面用<b>支付宝扫码</b>或<b>手机号</b>登录（首次使用需完成个人开发者认证）。</li>
               <li>进入「应用管理」→ 创建应用（名称随意）→ 添加 Key，<b>服务平台选「Web服务」</b>。</li>
               <li>复制生成的 32 位 Key，回到这里直接<b>粘贴</b>，会自动验证并启用。</li>
             </ol>
