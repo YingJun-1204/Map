@@ -1307,7 +1307,7 @@ html.dark .modal-mask { background: rgba(0, 0, 0, 0.62); }
 }
 .form-card { max-width: 600px; }
 .stats-card { max-width: 560px; }
-.stats-card.conquest-card { max-width: 1200px; }
+.stats-card.atlas-card { max-width: 1200px; }
 .auth-card { max-width: 400px; padding: 26px 28px 22px; position: relative; overflow-y: auto; }
 
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -1528,30 +1528,30 @@ html.dark .year-bar { background: linear-gradient(to top, #e58a57, #f3b387); }
 .medal-entry:hover { transform: translateY(-1px) rotate(-4deg) scale(1.06); }
 .medal-entry:active { transform: scale(0.95); }
 .medal-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.conquest-entry {
+.atlas-entry {
   width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%;
   background: transparent; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: transform 0.18s ease, background 0.15s ease;
 }
-.conquest-entry svg {
+.atlas-entry svg {
   width: 37px; height: 37px; display: block;
   filter: drop-shadow(0 3px 4px rgba(46, 33, 18, 0.3));
 }
-.conquest-entry:hover { transform: translateY(-1px) rotate(3deg) scale(1.06); background: var(--surface-2); }
-.conquest-entry:active { transform: scale(0.95); }
-.conquest-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.conquest-loading {
+.atlas-entry:hover { transform: translateY(-1px) rotate(3deg) scale(1.06); background: var(--surface-2); }
+.atlas-entry:active { transform: scale(0.95); }
+.atlas-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.atlas-loading {
   display: flex; align-items: center; justify-content: center; gap: 9px;
   padding: 84px 20px 90px; color: var(--ink-soft); font-size: 12.5px; letter-spacing: 0.08em;
 }
-.conquest-loading i {
+.atlas-loading i {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--line-strong); border-top-color: var(--accent);
-  animation: conquestSpin 0.8s linear infinite;
+  animation: atlasSpin 0.8s linear infinite;
 }
-@keyframes conquestSpin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .conquest-loading i { animation: none; } }
+@keyframes atlasSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .atlas-loading i { animation: none; } }
 .badge-showcase {
   padding: 0 22px 28px;
   display: flex; flex-direction: column; align-items: center;

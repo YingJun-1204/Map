@@ -8,38 +8,38 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 
-// 中国制霸（省级地图数据 + 战报绘制）体积较大，按需拆包：打开统计时不加载，悬停入口或点击时再取
-const loadConquest = () => import('./ChinaConquest.vue');
-let conquestPrefetched = false;
-function prefetchConquest() {
-  if (conquestPrefetched) return;
-  conquestPrefetched = true;
-  loadConquest().catch(() => { conquestPrefetched = false; });
+// 行迹图志（省级地图数据 + 海报绘制）体积较大，按需拆包：打开统计时不加载，悬停入口或点击时再取
+const loadAtlas = () => import('./TravelAtlas.vue');
+let atlasPrefetched = false;
+function prefetchAtlas() {
+  if (atlasPrefetched) return;
+  atlasPrefetched = true;
+  loadAtlas().catch(() => { atlasPrefetched = false; });
 }
-const ConquestLoading = {
-  name: 'ConquestLoading',
-  render: () => h('div', { class: 'conquest-loading' }, [h('i', { 'aria-hidden': 'true' }), '正在展开羊皮纸地图…']),
+const AtlasLoading = {
+  name: 'AtlasLoading',
+  render: () => h('div', { class: 'atlas-loading' }, [h('i', { 'aria-hidden': 'true' }), '正在展开羊皮纸地图…']),
 };
-const ChinaConquest = defineAsyncComponent({
-  loader: loadConquest,
-  loadingComponent: ConquestLoading,
+const TravelAtlas = defineAsyncComponent({
+  loader: loadAtlas,
+  loadingComponent: AtlasLoading,
   delay: 0,
 });
 
-// 同一弹窗内的三个视图：旅行统计 / 足迹徽章 / 中国制霸
+// 同一弹窗内的三个视图：旅行统计 / 足迹徽章 / 行迹图志
 const badgeOpen = ref(false);
-const conquestOpen = ref(false);
+const atlasOpen = ref(false);
 function openBadge() {
   badgeOpen.value = true;
-  conquestOpen.value = false;
+  atlasOpen.value = false;
 }
-function openConquest() {
-  conquestOpen.value = true;
+function openAtlas() {
+  atlasOpen.value = true;
   badgeOpen.value = false;
 }
 function backToStats() {
   badgeOpen.value = false;
-  conquestOpen.value = false;
+  atlasOpen.value = false;
 }
 
 const stats = computed(() => {
@@ -79,15 +79,15 @@ const medalLevel = computed(() => {
 
 <template>
   <div class="modal-mask" @mousedown.self="emit('close')">
-    <div class="modal-card stats-card" :class="{ 'conquest-card': conquestOpen }" role="dialog" aria-modal="true">
+    <div class="modal-card stats-card" :class="{ 'atlas-card': atlasOpen }" role="dialog" aria-modal="true">
       <header class="modal-head">
         <div>
-          <span class="modal-kicker">{{ conquestOpen ? 'CHINA CONQUEST' : badgeOpen ? 'FOOTPRINT BADGE' : 'TRAVEL STATS' }}</span>
-          <h2 class="serif">{{ conquestOpen ? '中国制霸' : badgeOpen ? '足迹徽章' : '旅行统计' }}</h2>
+          <span class="modal-kicker">{{ atlasOpen ? 'TRAVEL ATLAS' : badgeOpen ? 'FOOTPRINT BADGE' : 'TRAVEL STATS' }}</span>
+          <h2 class="serif">{{ atlasOpen ? '行迹图志' : badgeOpen ? '足迹徽章' : '旅行统计' }}</h2>
         </div>
         <div class="stats-head-actions">
           <button
-            v-if="!badgeOpen && !conquestOpen && stats.total"
+            v-if="!badgeOpen && !atlasOpen && stats.total"
             type="button"
             class="medal-entry"
             :data-level="medalLevel"
@@ -123,15 +123,15 @@ const medalLevel = computed(() => {
             </svg>
           </button>
           <button
-            v-if="!conquestOpen"
+            v-if="!atlasOpen"
             type="button"
-            class="conquest-entry"
-            title="中国制霸"
-            aria-label="打开中国制霸"
-            @pointerenter="prefetchConquest"
-            @focus="prefetchConquest"
-            @touchstart.passive="prefetchConquest"
-            @click="openConquest"
+            class="atlas-entry"
+            title="行迹图志"
+            aria-label="打开行迹图志"
+            @pointerenter="prefetchAtlas"
+            @focus="prefetchAtlas"
+            @touchstart.passive="prefetchAtlas"
+            @click="openAtlas"
           >
             <!-- 羊皮纸折页地图 + 航线与定位针 -->
             <svg viewBox="0 0 44 44" aria-hidden="true">
@@ -156,7 +156,7 @@ const medalLevel = computed(() => {
               <path d="M11.2 13.2l1.3 2.6 2.6 1.3-2.6 1.3-1.3 2.6-1.3-2.6-2.6-1.3 2.6-1.3z" fill="#8a6a3c" opacity=".72" />
             </svg>
           </button>
-          <button v-if="badgeOpen || conquestOpen" type="button" class="icon-btn" title="返回统计" @click="backToStats">
+          <button v-if="badgeOpen || atlasOpen" type="button" class="icon-btn" title="返回统计" @click="backToStats">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg>
           </button>
           <button type="button" class="icon-btn" title="关闭" @click="emit('close')">
@@ -165,7 +165,7 @@ const medalLevel = computed(() => {
         </div>
       </header>
 
-      <ChinaConquest v-if="conquestOpen" :footprints="footprints" />
+      <TravelAtlas v-if="atlasOpen" :footprints="footprints" />
 
       <div v-else-if="badgeOpen" class="badge-showcase">
         <GlobeBadge :footprints="footprints" />
