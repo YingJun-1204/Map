@@ -34,7 +34,7 @@ desktop/
 │  └─ web-ui-check.mjs     网页版邮箱流程 UI 测试（临时服务 + Electron，验证注册/更换邮箱/找回密码）
 ├─ server/                 ← 同步生成，勿手改
 ├─ client/                 ← 同步生成，勿手改
-└─ release/                打包产物（Manji-1.1.0-Setup.exe 安装包）
+└─ release/                打包产物（Manji-1.1.1-Setup.exe 安装包）
 ```
 
 ## 开发与打包
@@ -55,7 +55,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist
-# 产物：release/Manji-1.1.0-Setup.exe（约 108 MB）
+# 产物：release/Manji-1.1.1-Setup.exe（约 108 MB）
 ```
 
 > 国内网络下务必带上上面三个环境变量，Electron 与 NSIS 工具链会走 npmmirror 镜像。
