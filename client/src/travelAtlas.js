@@ -1,9 +1,11 @@
-// 中国制霸：等级、称号、大区、成就与足迹导入规则（纯逻辑，无 Vue 依赖）
-import { CHINA_MAP } from './chinaConquestData.js';
+// 行迹图志：等级、称号、大区、成就与足迹导入规则（纯逻辑，无 Vue 依赖）
+import { ATLAS_MAP } from './travelAtlasData.js';
 
-export { CHINA_MAP };
+export { ATLAS_MAP };
 
-export const CONQUEST_STORAGE_KEY = 'shj-conquest-v1';
+export const ATLAS_STORAGE_KEY = 'shj-atlas-v1';
+/** 旧版键名：仅用于读取并迁移用户此前保存的标记 */
+export const LEGACY_STORAGE_KEY = 'shj-conquest-v1';
 export const MAX_SCORE = 170;
 
 /** 五级足迹笔刷 + 擦除；颜色为地图填色（纸面固定暖色系） */
@@ -19,19 +21,19 @@ export const LEVELS = [
 export const TITLES = [
   { min: 0, name: '足不出户' },
   { min: 1, name: '初出茅庐' },
-  { min: 4, name: '邻省串门王' },
-  { min: 8, name: '省际旅行家' },
+  { min: 4, name: '渐入佳境' },
+  { min: 8, name: '短途旅人' },
   { min: 13, name: '半壁江山' },
-  { min: 19, name: '九州行者' },
+  { min: 19, name: '山川行者' },
   { min: 26, name: '山河故人' },
-  { min: 32, name: '只差一步' },
-  { min: 34, name: '中国制霸' },
+  { min: 32, name: '近在咫尺' },
+  { min: 34, name: '行者无疆' },
 ];
 
 export const REGION_ORDER = ['华北', '东北', '华东', '华中', '华南', '西南', '西北'];
 
 export const REGION_TOTAL = {};
-for (const p of CHINA_MAP.provinces) REGION_TOTAL[p.region] = (REGION_TOTAL[p.region] || 0) + 1;
+for (const p of ATLAS_MAP.provinces) REGION_TOTAL[p.region] = (REGION_TOTAL[p.region] || 0) + 1;
 
 /** 使用引线标注的省区（以及台湾）：标签落在浅色底图上，始终使用深墨色并带纸色描边 */
 export function isOuterLabel(p) {
@@ -58,9 +60,9 @@ export const BADGES = [
   { key: 'muni', icon: '直', name: '直辖四城', desc: '北京、上海、天津、重庆全部点亮', test: (s) => MUNI.every((id) => s[id]) },
   { key: 'island', icon: '岛', name: '宝岛双城', desc: '台湾、香港、澳门全部点亮', test: (s) => ISLANDS.every((id) => s[id]) },
   { key: 'poles', icon: '极', name: '两极穿越', desc: '最北的黑龙江与最南的海南都点亮', test: (s) => Boolean(s['230000'] && s['460000']) },
-  { key: 'seven', icon: '满', name: '大区满贯', desc: '七大地理区全部点亮', test: (s) => REGION_ORDER.every((r) => CHINA_MAP.provinces.some((p) => p.region === r && s[p.id])) },
-  { key: 'deep', icon: '居', name: '深度旅居', desc: '短居 + 居住的省区达到 5 个', test: (s) => CHINA_MAP.provinces.filter((p) => (s[p.id] || 0) >= 4).length >= 5 },
-  { key: 'all', icon: '霸', name: '中国制霸', desc: '34 个省级行政区全部点亮', test: (s) => CHINA_MAP.provinces.every((p) => s[p.id]) },
+  { key: 'seven', icon: '满', name: '大区满贯', desc: '七大地理区全部点亮', test: (s) => REGION_ORDER.every((r) => ATLAS_MAP.provinces.some((p) => p.region === r && s[p.id])) },
+  { key: 'deep', icon: '居', name: '深度旅居', desc: '短居 + 居住的省区达到 5 个', test: (s) => ATLAS_MAP.provinces.filter((p) => (s[p.id] || 0) >= 4).length >= 5 },
+  { key: 'all', icon: '疆', name: '行者无疆', desc: '34 个省级行政区全部点亮', test: (s) => ATLAS_MAP.provinces.every((p) => s[p.id]) },
 ];
 
 /** 演示用示例足迹：19 个省区，6 大地理区 */
@@ -74,7 +76,7 @@ export const SAMPLE_STATE = {
 export function provinceIdFromName(name) {
   const n = String(name || '').trim();
   if (!n) return '';
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     if (n === p.short || n.startsWith(p.short)) return p.id;
   }
   return '';
@@ -84,7 +86,7 @@ export function provinceIdFromName(name) {
 export function sanitizeState(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
-  const valid = new Set(CHINA_MAP.provinces.map((p) => p.id));
+  const valid = new Set(ATLAS_MAP.provinces.map((p) => p.id));
   for (const [id, lv] of Object.entries(raw)) {
     const n = Number(lv);
     if (valid.has(id) && Number.isInteger(n) && n >= 1 && n <= 5) out[id] = n;
@@ -93,11 +95,11 @@ export function sanitizeState(raw) {
 }
 
 /**
- * 根据漫迹足迹生成制霸初始状态。
+ * 根据漫迹足迹生成图志初始状态。
  * 同一省区只要有足迹就点亮为「游玩」，之后可在面板里改成路过 / 出差 / 短居 / 居住。
  * 返回 { state, provinces }，provinces 为命中的省区短名列表。
  */
-export function conquestFromFootprints(footprints) {
+export function atlasFromFootprints(footprints) {
   const hit = new Map();
   for (const fp of footprints || []) {
     const id = provinceIdFromName(fp?.province) || provinceIdFromName(fp?.address);
@@ -106,7 +108,7 @@ export function conquestFromFootprints(footprints) {
   }
   const state = {};
   const names = [];
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     if (hit.has(p.id)) {
       state[p.id] = 3; // 游玩：最中性的默认档位，不臆测居住/出差
       names.push(p.short);
@@ -116,14 +118,14 @@ export function conquestFromFootprints(footprints) {
 }
 
 /** 计算得分、称号、大区与徽章 */
-export function computeConquest(state) {
+export function computeAtlas(state) {
   const s = state || {};
   let score = 0;
   let lit = 0;
   let depth = 0;
   const regionLit = {};
   for (const r of REGION_ORDER) regionLit[r] = 0;
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     const lv = s[p.id] || 0;
     if (!lv) continue;
     score += (LEVELS[lv] || LEVELS[0]).score;

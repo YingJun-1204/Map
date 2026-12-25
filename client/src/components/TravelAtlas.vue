@@ -1,17 +1,17 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
-  CHINA_MAP, LEVELS, BADGES, REGION_ORDER, REGION_TOTAL, SAMPLE_STATE, TINY_IDS,
-  CONQUEST_STORAGE_KEY, computeConquest, conquestFromFootprints, sanitizeState, labelColor, isOuterLabel,
-} from '../chinaConquest.js';
-import { renderConquestReport } from '../chinaConquestReport.js';
+  ATLAS_MAP, LEVELS, BADGES, REGION_ORDER, REGION_TOTAL, SAMPLE_STATE, TINY_IDS,
+  ATLAS_STORAGE_KEY, LEGACY_STORAGE_KEY, computeAtlas, atlasFromFootprints, sanitizeState, labelColor, isOuterLabel,
+} from '../travelAtlas.js';
+import { renderAtlasReport } from '../travelAtlasReport.js';
 
 const props = defineProps({
   footprints: { type: Array, default: () => [] },
 });
 
-const provinces = CHINA_MAP.provinces;
-const sea = CHINA_MAP.sea;
+const provinces = ATLAS_MAP.provinces;
+const sea = ATLAS_MAP.sea;
 const provinceMap = new Map(provinces.map((p) => [p.id, p]));
 const leaderProvinces = provinces.filter((p) => p.label.leader);
 const tinyHits = TINY_IDS.map((id) => {
@@ -33,7 +33,8 @@ let flashTimer = 0;
 
 function readStored() {
   try {
-    const raw = localStorage.getItem(CONQUEST_STORAGE_KEY);
+    // 优先读取新键；旧版键名仅作一次性迁移来源
+    const raw = localStorage.getItem(ATLAS_STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw == null) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -45,11 +46,11 @@ function readStored() {
 
 function persist() {
   try {
-    localStorage.setItem(CONQUEST_STORAGE_KEY, JSON.stringify(state.value));
+    localStorage.setItem(ATLAS_STORAGE_KEY, JSON.stringify(state.value));
   } catch { /* 隐私模式等场景下忽略存储失败 */ }
 }
 
-const footprintImport = computed(() => conquestFromFootprints(props.footprints));
+const footprintImport = computed(() => atlasFromFootprints(props.footprints));
 
 function showToast(msg) {
   toastMsg.value = msg;
@@ -62,6 +63,7 @@ function showToast(msg) {
   const stored = readStored();
   if (stored) {
     state.value = stored;
+    persist();
     return;
   }
   const imp = footprintImport.value;
@@ -78,7 +80,7 @@ function showToast(msg) {
 // 足迹异步加载完成（props 从空变有）时，如果本地还没存过记录，不覆盖当前展示，只提示可同步
 
 /* ===================== 统计 ===================== */
-const stats = computed(() => computeConquest(state.value));
+const stats = computed(() => computeAtlas(state.value));
 
 const regionRows = computed(() => REGION_ORDER.map((name) => {
   const lit = stats.value.regionLit[name];
@@ -90,7 +92,7 @@ const badgeRows = computed(() => BADGES.map((b) => ({ ...b, on: stats.value.unlo
 
 const nextTip = computed(() => {
   const s = stats.value;
-  if (!s.next) return { pre: '三十四省区尽在脚下 —— ', strong: '中国制霸，达成！', post: '' };
+  if (!s.next) return { pre: '版图尽数点亮 —— ', strong: '行者无疆，达成！', post: '' };
   if (!s.lit) return { pre: '在左侧选一个等级，点亮你的第一块版图吧。', strong: '', post: '' };
   return { pre: `再点亮 ${s.nextNeed} 个省区，晋升「`, strong: s.next.name, post: '」' };
 });
@@ -192,7 +194,7 @@ function onMapDown(e) {
 }
 
 function onKey(e) {
-  // 战报预览打开时只响应 Esc：截获事件，避免连带关闭下层统计弹窗
+  // 海报预览打开时只响应 Esc：截获事件，避免连带关闭下层统计弹窗
   if (reportOpen.value) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -246,7 +248,7 @@ function clearAll() {
   showToast('已清空，点击省份重新点亮');
 }
 
-/* ===================== 制霸战报 ===================== */
+/* ===================== 行迹海报 ===================== */
 const reportOpen = ref(false);
 const reportUrl = ref('');
 const reportMeta = ref('');
@@ -260,17 +262,17 @@ async function generateReport() {
     try { await document.fonts?.ready; } catch { /* ignore */ }
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const t0 = performance.now();
-    const cv = renderConquestReport(state.value);
+    const cv = renderAtlasReport(state.value);
     const blob = await new Promise((resolve) => cv.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('empty');
     if (reportUrl.value) URL.revokeObjectURL(reportUrl.value);
     reportBlob = blob;
     reportUrl.value = URL.createObjectURL(blob);
     const ms = Math.round(performance.now() - t0);
-    reportMeta.value = `「${stats.value.title.name}」战报已生成 · ${ms} ms · 保存后可分享给朋友`;
+    reportMeta.value = `「${stats.value.title.name}」海报已生成 · ${ms} ms · 保存后可分享给朋友`;
     reportOpen.value = true;
   } catch {
-    showToast('战报生成失败，请重试');
+    showToast('海报生成失败，请重试');
   } finally {
     reportGenerating.value = false;
   }
@@ -284,14 +286,14 @@ function downloadReport() {
   if (!reportBlob) return;
   const a = document.createElement('a');
   a.href = reportUrl.value;
-  a.download = `漫迹-中国制霸战报-${stats.value.title.name}-${stats.value.lit}省.png`;
+  a.download = `漫迹-行迹图志-${stats.value.title.name}-${stats.value.lit}区.png`;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  showToast('战报已保存');
+  showToast('海报已保存');
 }
 
-// 用 document 捕获阶段监听：真实按键事件从 body 冒泡前就先行处理，保证战报预览的 Esc 不被 App 的全局 Esc 抢走
+// 用 document 捕获阶段监听：真实按键事件从 body 冒泡前就先行处理，保证海报预览的 Esc 不被 App 的全局 Esc 抢走
 onMounted(() => document.addEventListener('keydown', onKey, true));
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKey, true);
@@ -303,39 +305,39 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="cq">
+  <div class="tz">
     <!-- 左：等级笔刷与快捷操作 -->
-    <aside class="cq-panel cq-left">
-      <p class="cq-lead">给去过的每个省区盖一个章：<b>路过、出差、游玩、短居、居住</b>各算不同分值。点亮版图，看看你离「中国制霸」还有多远。</p>
+    <aside class="tz-panel tz-left">
+      <p class="tz-lead">给去过的每个地方盖一个章：<b>路过、出差、游玩、短居、居住</b>各算不同分值。点亮版图，看看你的行迹图志写到了哪里。</p>
 
-      <div class="cq-sec"><span>足迹等级</span><small>选一个再点地图</small></div>
-      <div class="cq-brushes">
+      <div class="tz-sec"><span>足迹等级</span><small>选一个再点地图</small></div>
+      <div class="tz-brushes">
         <button
           v-for="L in LEVELS"
           :key="L.id"
           type="button"
-          class="cq-brush"
+          class="tz-brush"
           :class="{ on: brush === L.id, ext: L.id === 0 }"
           :data-brush="L.id"
           :title="L.desc"
           @click="setBrush(L.id)"
         >
-          <span class="cq-chip" :style="{ background: L.color }"></span>
-          <span class="cq-brush-text">
+          <span class="tz-chip" :style="{ background: L.color }"></span>
+          <span class="tz-brush-text">
             <b>{{ L.id === 0 ? '擦除' : L.name }}</b>
             <small>{{ L.id === 0 ? '清除标记' : L.score + ' 分' }}</small>
           </span>
         </button>
       </div>
-      <p class="cq-hint">点击省份标记；再点同等级取消。按 <kbd>0</kbd>–<kbd>5</kbd> 切换等级。</p>
+      <p class="tz-hint">点击省份标记；再点同等级取消。按 <kbd>0</kbd>–<kbd>5</kbd> 切换等级。</p>
 
-      <div class="cq-sec"><span>小微区域快捷点</span><small>QUICK</small></div>
-      <div class="cq-quick">
+      <div class="tz-sec"><span>小微区域快捷点</span><small>QUICK</small></div>
+      <div class="tz-quick">
         <button
           v-for="p in quickProvinces"
           :key="p.id"
           type="button"
-          class="cq-quick-btn"
+          class="tz-quick-btn"
           :class="{ on: !!state[p.id] }"
           :title="p.short"
           @click="applyBrush(p.id)"
@@ -344,42 +346,42 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="cq-actions">
-        <button type="button" class="cq-btn cq-btn-block" :disabled="!footprintImport.provinces.length" @click="syncFromFootprints">
+      <div class="tz-actions">
+        <button type="button" class="tz-btn tz-btn-block" :disabled="!footprintImport.provinces.length" @click="syncFromFootprints">
           ↺ 按我的足迹点亮<template v-if="footprintImport.provinces.length">（{{ footprintImport.provinces.length }}）</template>
         </button>
-        <div class="cq-btn-row">
-          <button type="button" class="cq-btn" @click="loadSample">示例足迹</button>
-          <button type="button" class="cq-btn" @click="clearAll">清空</button>
+        <div class="tz-btn-row">
+          <button type="button" class="tz-btn" @click="loadSample">示例足迹</button>
+          <button type="button" class="tz-btn" @click="clearAll">清空</button>
         </div>
-        <p v-if="syncNote" class="cq-note">{{ syncNote }}</p>
+        <p v-if="syncNote" class="tz-note">{{ syncNote }}</p>
       </div>
     </aside>
 
     <!-- 中：羊皮纸地图 -->
-    <section class="cq-center">
-      <div class="cq-map-card">
-        <div class="cq-map-head">
+    <section class="tz-center">
+      <div class="tz-map-card">
+        <div class="tz-map-head">
           <div>
-            <div class="cq-map-kicker">CHINA · 34 PROVINCE-LEVEL DIVISIONS</div>
-            <h3>我的中国足迹</h3>
+            <div class="tz-map-kicker">34 PROVINCE-LEVEL DIVISIONS</div>
+            <h3>我的足迹版图</h3>
           </div>
-          <div class="cq-map-pct"><span>制霸率</span><b>{{ stats.pct }}<em>%</em></b></div>
+          <div class="tz-map-pct"><span>点亮率</span><b>{{ stats.pct }}<em>%</em></b></div>
         </div>
-        <div class="cq-map-wrap">
+        <div class="tz-map-wrap">
           <svg
             ref="svgEl"
-            class="cq-svg"
+            class="tz-svg"
             viewBox="0 0 1000 760"
             role="img"
-            aria-label="中国省级行政区划足迹地图"
+            aria-label="省级行政区划足迹地图"
             @click="onMapClick"
             @pointermove="onMapMove"
             @pointerleave="onMapLeave"
             @pointerdown="onMapDown"
           >
             <defs>
-              <clipPath id="cqSeaClip">
+              <clipPath id="tzSeaClip">
                 <rect :x="sea.box.x" :y="sea.box.y" :width="sea.box.w" :height="sea.box.h" :rx="sea.box.r" />
               </clipPath>
             </defs>
@@ -387,7 +389,7 @@ onBeforeUnmount(() => {
               <path
                 v-for="p in provinces"
                 :key="p.id"
-                class="cq-prov"
+                class="tz-prov"
                 :class="{ visited: !!state[p.id], flash: flashId === p.id }"
                 :data-id="p.id"
                 :d="p.d"
@@ -397,7 +399,7 @@ onBeforeUnmount(() => {
             <line
               v-for="p in leaderProvinces"
               :key="'l' + p.id"
-              class="cq-leader"
+              class="tz-leader"
               :x1="p.label.x"
               :y1="p.label.y"
               :x2="p.label.leader[0]"
@@ -407,7 +409,7 @@ onBeforeUnmount(() => {
             <text
               v-for="p in provinces"
               :key="'t' + p.id"
-              class="cq-plabel"
+              class="tz-plabel"
               :class="{ outer: isOuterLabel(p) }"
               :x="p.label.x"
               :y="p.label.y"
@@ -415,20 +417,20 @@ onBeforeUnmount(() => {
               :font-size="p.label.size"
               :style="{ fill: textColor(p.id), fontWeight: (state[p.id] || 0) >= 3 ? 700 : 600 }"
             >{{ p.short }}</text>
-            <g class="cq-sea" pointer-events="none" aria-hidden="true">
-              <rect class="cq-sea-bg" :x="sea.box.x" :y="sea.box.y" :width="sea.box.w" :height="sea.box.h" :rx="sea.box.r" />
-              <g :clip-path="'url(#cqSeaClip)'">
-                <path class="cq-sea-ctx" :d="sea.ctx" />
-                <path class="cq-sea-dash" :d="sea.dash" />
-                <path class="cq-sea-isles" :d="sea.islands" />
+            <g class="tz-sea" pointer-events="none" aria-hidden="true">
+              <rect class="tz-sea-bg" :x="sea.box.x" :y="sea.box.y" :width="sea.box.w" :height="sea.box.h" :rx="sea.box.r" />
+              <g :clip-path="'url(#tzSeaClip)'">
+                <path class="tz-sea-ctx" :d="sea.ctx" />
+                <path class="tz-sea-dash" :d="sea.dash" />
+                <path class="tz-sea-isles" :d="sea.islands" />
               </g>
-              <rect class="cq-sea-border" :x="sea.box.x" :y="sea.box.y" :width="sea.box.w" :height="sea.box.h" :rx="sea.box.r" />
-              <text class="cq-sea-label" :x="sea.label.x" :y="sea.label.y">南海诸岛</text>
+              <rect class="tz-sea-border" :x="sea.box.x" :y="sea.box.y" :width="sea.box.w" :height="sea.box.h" :rx="sea.box.r" />
+              <text class="tz-sea-label" :x="sea.label.x" :y="sea.label.y">南海诸岛</text>
             </g>
             <circle
               v-for="t in tinyHits"
               :key="'h' + t.id"
-              class="cq-hit"
+              class="tz-hit"
               :data-id="t.id"
               :cx="t.x"
               :cy="t.y"
@@ -436,26 +438,26 @@ onBeforeUnmount(() => {
             />
           </svg>
         </div>
-        <div class="cq-map-foot">
+        <div class="tz-map-foot">
           <span>省级行政区划为简化示意 · 仅供足迹记录与娱乐</span>
           <span>MAP DATA · DATAV</span>
         </div>
       </div>
     </section>
 
-    <!-- 右：结果、大区、成就与战报 -->
-    <aside class="cq-panel cq-right">
-      <div class="cq-result-top">
-        <div class="cq-result-main">
-          <div class="cq-eyebrow">Your Conquest Title</div>
-          <div class="cq-title" :class="{ max: stats.title.name === '中国制霸' }">{{ stats.title.name }}</div>
-          <div class="cq-sub">点亮 {{ stats.lit }} / 34 省区 · 跨越 {{ stats.regionsTouched }} 大地理区</div>
+    <!-- 右：结果、大区、成就与海报 -->
+    <aside class="tz-panel tz-right">
+      <div class="tz-result-top">
+        <div class="tz-result-main">
+          <div class="tz-eyebrow">Your Atlas Title</div>
+          <div class="tz-title" :class="{ max: stats.title.name === '行者无疆' }">{{ stats.title.name }}</div>
+          <div class="tz-sub">点亮 {{ stats.lit }} / 34 省区 · 跨越 {{ stats.regionsTouched }} 大地理区</div>
         </div>
-        <div class="cq-ring-wrap" aria-hidden="true">
+        <div class="tz-ring-wrap" aria-hidden="true">
           <svg viewBox="0 0 84 84">
-            <circle class="cq-ring-bg" cx="42" cy="42" r="35" />
+            <circle class="tz-ring-bg" cx="42" cy="42" r="35" />
             <circle
-              class="cq-ring-fg"
+              class="tz-ring-fg"
               :class="{ full: stats.lit === 34 }"
               cx="42"
               cy="42"
@@ -464,56 +466,56 @@ onBeforeUnmount(() => {
               :stroke-dashoffset="C_RING * (1 - stats.lit / 34)"
             />
           </svg>
-          <div class="cq-ring-text"><b>{{ stats.pct }}%</b><small>制霸率</small></div>
+          <div class="tz-ring-text"><b>{{ stats.pct }}%</b><small>点亮率</small></div>
         </div>
       </div>
 
-      <div class="cq-score-strip">
-        <div class="cq-score-cell"><small>制霸得分</small><b>{{ stats.score }}<em>/170</em></b></div>
-        <div class="cq-score-cell"><small>点亮省区</small><b>{{ stats.lit }}<em>/34</em></b></div>
-        <div class="cq-score-cell"><small>点亮大区</small><b>{{ stats.regionsTouched }}<em>/7</em></b></div>
+      <div class="tz-score-strip">
+        <div class="tz-score-cell"><small>点亮得分</small><b>{{ stats.score }}<em>/170</em></b></div>
+        <div class="tz-score-cell"><small>点亮省区</small><b>{{ stats.lit }}<em>/34</em></b></div>
+        <div class="tz-score-cell"><small>点亮大区</small><b>{{ stats.regionsTouched }}<em>/7</em></b></div>
       </div>
 
-      <p class="cq-next">{{ nextTip.pre }}<b v-if="nextTip.strong">{{ nextTip.strong }}</b>{{ nextTip.post }}</p>
+      <p class="tz-next">{{ nextTip.pre }}<b v-if="nextTip.strong">{{ nextTip.strong }}</b>{{ nextTip.post }}</p>
 
-      <div class="cq-list-head"><h4>七大地理区</h4><span>{{ stats.regionsFull }} / 7 满贯</span></div>
-      <div class="cq-regions">
-        <div v-for="r in regionRows" :key="r.name" class="cq-region" :class="{ full: r.full }">
+      <div class="tz-list-head"><h4>七大地理区</h4><span>{{ stats.regionsFull }} / 7 满贯</span></div>
+      <div class="tz-regions">
+        <div v-for="r in regionRows" :key="r.name" class="tz-region" :class="{ full: r.full }">
           <span class="rname">{{ r.name }}</span>
-          <div class="cq-region-track"><div class="cq-region-fill" :style="{ width: r.width }"></div></div>
+          <div class="tz-region-track"><div class="tz-region-fill" :style="{ width: r.width }"></div></div>
           <span class="rcount">{{ r.lit }}/{{ r.total }}</span>
         </div>
       </div>
 
-      <div class="cq-list-head"><h4>成就徽章</h4><span>{{ stats.unlocked.length }} / {{ BADGES.length }} 解锁</span></div>
-      <div class="cq-badges">
-        <div v-for="b in badgeRows" :key="b.key" class="cq-badge" :class="{ on: b.on }" :title="b.desc">
+      <div class="tz-list-head"><h4>成就徽章</h4><span>{{ stats.unlocked.length }} / {{ BADGES.length }} 解锁</span></div>
+      <div class="tz-badges">
+        <div v-for="b in badgeRows" :key="b.key" class="tz-badge" :class="{ on: b.on }" :title="b.desc">
           <i>{{ b.icon }}</i><span>{{ b.name }}</span>
         </div>
       </div>
 
-      <button type="button" class="cq-btn primary" :disabled="reportGenerating" @click="generateReport">
-        {{ reportGenerating ? '正在绘制制霸战报…' : '✦ 生成制霸战报' }}
+      <button type="button" class="tz-btn primary" :disabled="reportGenerating" @click="generateReport">
+        {{ reportGenerating ? '正在绘制行迹海报…' : '✦ 生成行迹海报' }}
       </button>
     </aside>
 
-    <!-- 悬浮提示 / 轻提示 / 战报预览（挂到 body，避免被弹窗裁剪） -->
+    <!-- 悬浮提示 / 轻提示 / 海报预览（挂到 body，避免被弹窗裁剪） -->
     <Teleport to="body">
-      <div v-if="hover" class="cq-tip" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
+      <div v-if="hover" class="tz-tip" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
         <b>{{ hover.title }}</b>{{ hover.meta }}<small>{{ hover.act }}</small>
       </div>
-      <div class="cq-toast" :class="{ show: !!toastMsg }">{{ toastMsg }}</div>
-      <div v-if="reportOpen" class="cq-report-mask" @mousedown.self="closeReport">
-        <div class="cq-report-panel" role="dialog" aria-modal="true" aria-label="制霸战报预览">
-          <div class="cq-report-head">
-            <div><h3>我的制霸战报</h3><span>1080 × 1500 PNG</span></div>
-            <button type="button" class="cq-report-close" aria-label="关闭" @click="closeReport">✕</button>
+      <div class="tz-toast" :class="{ show: !!toastMsg }">{{ toastMsg }}</div>
+      <div v-if="reportOpen" class="tz-report-mask" @mousedown.self="closeReport">
+        <div class="tz-report-panel" role="dialog" aria-modal="true" aria-label="行迹海报预览">
+          <div class="tz-report-head">
+            <div><h3>我的行迹海报</h3><span>1080 × 1500 PNG</span></div>
+            <button type="button" class="tz-report-close" aria-label="关闭" @click="closeReport">✕</button>
           </div>
-          <div class="cq-report-img-wrap"><img :src="reportUrl" alt="中国制霸战报预览" /></div>
-          <div class="cq-report-actions">
-            <span class="cq-report-hint">{{ reportMeta }}</span>
-            <button type="button" class="cq-report-btn" @click="closeReport">关闭</button>
-            <button type="button" class="cq-report-btn primary" @click="downloadReport">⤓ 保存战报 PNG</button>
+          <div class="tz-report-img-wrap"><img :src="reportUrl" alt="行迹图志海报预览" /></div>
+          <div class="tz-report-actions">
+            <span class="tz-report-hint">{{ reportMeta }}</span>
+            <button type="button" class="tz-report-btn" @click="closeReport">关闭</button>
+            <button type="button" class="tz-report-btn primary" @click="downloadReport">⤓ 保存海报 PNG</button>
           </div>
         </div>
       </div>
@@ -522,10 +524,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cq {
-  --cq-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
-  --cq-latin: "Cormorant Garamond", "Times New Roman", "Songti SC", serif;
-  --cq-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+.tz {
+  --tz-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --tz-latin: "Cormorant Garamond", "Times New Roman", "Songti SC", serif;
+  --tz-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -537,272 +539,272 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 两侧面板 ---------- */
-.cq-panel {
+.tz-panel {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 13px 12px 12px;
   min-width: 0;
 }
-.cq-left { display: flex; flex-direction: column; }
-.cq-lead { margin: 0 0 4px; font-size: 12px; line-height: 1.72; color: var(--ink-2); }
-.cq-lead b { color: var(--ink); font-weight: 600; }
-.cq-sec {
+.tz-left { display: flex; flex-direction: column; }
+.tz-lead { margin: 0 0 4px; font-size: 12px; line-height: 1.72; color: var(--ink-2); }
+.tz-lead b { color: var(--ink); font-weight: 600; }
+.tz-sec {
   display: flex; align-items: baseline; justify-content: space-between;
   font-size: 11px; letter-spacing: 0.12em; color: var(--ink-2); margin: 11px 0 7px;
 }
-.cq-sec small { font-size: 9.5px; letter-spacing: 0.04em; color: var(--ink-soft); }
+.tz-sec small { font-size: 9.5px; letter-spacing: 0.04em; color: var(--ink-soft); }
 
-.cq-brushes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.cq-brush {
+.tz-brushes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tz-brush {
   appearance: none; cursor: pointer; text-align: left; font-family: inherit; color: var(--ink);
   display: flex; align-items: center; gap: 7px; padding: 7px 7px;
   border: 1px solid var(--line-strong); background: var(--surface); border-radius: 10px;
   transition: border-color 0.16s, box-shadow 0.16s, transform 0.14s;
 }
-.cq-brush:hover { transform: translateY(-1px); border-color: var(--ink-soft); }
-.cq-brush.on {
+.tz-brush:hover { transform: translateY(-1px); border-color: var(--ink-soft); }
+.tz-brush.on {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent), 0 7px 14px -10px rgba(180, 90, 40, 0.8);
 }
-.cq-brush:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cq-chip {
+.tz-brush:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tz-chip {
   width: 18px; height: 18px; border-radius: 5px; flex: none;
   border: 1px solid rgba(0, 0, 0, 0.14); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.22);
 }
-.cq-brush.ext .cq-chip {
+.tz-brush.ext .tz-chip {
   background: repeating-linear-gradient(45deg, #e8dec9, #e8dec9 4px, #d5c8ad 4px, #d5c8ad 8px) !important;
 }
-.cq-brush-text { display: flex; flex-direction: column; min-width: 0; }
-.cq-brush-text b { font-family: var(--cq-serif); font-size: 12.5px; font-weight: 700; letter-spacing: 0.05em; line-height: 1.25; }
-.cq-brush-text small { font-size: 9px; color: var(--ink-soft); margin-top: 1px; white-space: nowrap; }
-.cq-hint { margin: 8px 0 0; font-size: 10.5px; line-height: 1.65; color: var(--ink-soft); }
-.cq-hint kbd {
-  font-family: var(--cq-mono); font-size: 9px; padding: 1px 4px; border-radius: 4px;
+.tz-brush-text { display: flex; flex-direction: column; min-width: 0; }
+.tz-brush-text b { font-family: var(--tz-serif); font-size: 12.5px; font-weight: 700; letter-spacing: 0.05em; line-height: 1.25; }
+.tz-brush-text small { font-size: 9px; color: var(--ink-soft); margin-top: 1px; white-space: nowrap; }
+.tz-hint { margin: 8px 0 0; font-size: 10.5px; line-height: 1.65; color: var(--ink-soft); }
+.tz-hint kbd {
+  font-family: var(--tz-mono); font-size: 9px; padding: 1px 4px; border-radius: 4px;
   border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2);
 }
 
-.cq-quick { display: flex; flex-wrap: wrap; gap: 5px; }
-.cq-quick-btn {
-  appearance: none; cursor: pointer; font-family: var(--cq-serif); font-size: 11.5px; font-weight: 600;
+.tz-quick { display: flex; flex-wrap: wrap; gap: 5px; }
+.tz-quick-btn {
+  appearance: none; cursor: pointer; font-family: var(--tz-serif); font-size: 11.5px; font-weight: 600;
   letter-spacing: 0.04em; color: var(--ink-2); border: 1px solid var(--line-strong);
   background: var(--surface); border-radius: 999px; padding: 4px 8px 4px 6px;
   display: inline-flex; align-items: center; gap: 4px; transition: all 0.16s;
 }
-.cq-quick-btn:hover { border-color: var(--ink); color: var(--ink); }
-.cq-quick-btn.on { color: var(--ink); border-color: var(--ink-soft); }
-.cq-quick-btn i { width: 7px; height: 7px; border-radius: 50%; border: 1px solid rgba(46, 41, 33, 0.22); display: inline-block; }
+.tz-quick-btn:hover { border-color: var(--ink); color: var(--ink); }
+.tz-quick-btn.on { color: var(--ink); border-color: var(--ink-soft); }
+.tz-quick-btn i { width: 7px; height: 7px; border-radius: 50%; border: 1px solid rgba(46, 41, 33, 0.22); display: inline-block; }
 
-.cq-actions { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
-.cq-btn {
+.tz-actions { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.tz-btn {
   appearance: none; cursor: pointer; font-family: inherit; font-size: 12px; letter-spacing: 0.03em;
   padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line-strong);
   background: var(--surface); color: var(--ink-2);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   transition: border-color 0.15s, color 0.15s, background 0.15s, filter 0.15s, opacity 0.15s, transform 0.12s;
 }
-.cq-btn:hover:not(:disabled) { border-color: var(--ink-soft); color: var(--ink); }
-.cq-btn:active:not(:disabled) { transform: translateY(1px); }
-.cq-btn:disabled { opacity: 0.45; cursor: default; }
-.cq-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cq-btn-block { width: 100%; }
-.cq-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.cq-btn.primary {
+.tz-btn:hover:not(:disabled) { border-color: var(--ink-soft); color: var(--ink); }
+.tz-btn:active:not(:disabled) { transform: translateY(1px); }
+.tz-btn:disabled { opacity: 0.45; cursor: default; }
+.tz-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tz-btn-block { width: 100%; }
+.tz-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tz-btn.primary {
   width: 100%; padding: 11px 12px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em;
   color: #fff8ef; border-color: transparent;
   background: linear-gradient(145deg, var(--accent), var(--accent-strong));
   box-shadow: 0 12px 22px -13px rgba(170, 80, 35, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-.cq-btn.primary:hover:not(:disabled) { color: #fff8ef; filter: brightness(1.05); }
-.cq-note { margin: 1px 0 0; font-size: 10.5px; line-height: 1.6; color: var(--ink-soft); }
+.tz-btn.primary:hover:not(:disabled) { color: #fff8ef; filter: brightness(1.05); }
+.tz-note { margin: 1px 0 0; font-size: 10.5px; line-height: 1.6; color: var(--ink-soft); }
 
 /* ---------- 中间羊皮纸地图 ---------- */
-.cq-center { min-width: 0; }
-.cq-map-card {
+.tz-center { min-width: 0; }
+.tz-map-card {
   position: relative; overflow: hidden; color: #2e2921;
   background: linear-gradient(160deg, #f9f4e8 0%, #f3ecdc 100%);
   border: 1px solid rgba(46, 41, 33, 0.16);
   border-radius: 16px; padding: 12px 14px 8px;
   box-shadow: 0 20px 36px -26px rgba(50, 35, 15, 0.62), 0 4px 10px -8px rgba(50, 35, 15, 0.26);
 }
-.cq-map-card::before {
+.tz-map-card::before {
   content: ""; position: absolute; inset: 6px; border: 1px solid rgba(46, 41, 33, 0.1);
   border-radius: 11px; pointer-events: none;
 }
-.cq-map-head { display: flex; align-items: flex-end; justify-content: space-between; padding: 2px 8px 0; position: relative; z-index: 1; }
-.cq-map-kicker { font-family: var(--cq-mono); font-size: 9px; letter-spacing: 0.18em; color: #c25a2b; }
-.cq-map-head h3 { margin: 2px 0 0; font-family: var(--cq-serif); font-size: 22px; font-weight: 900; letter-spacing: 0.1em; line-height: 1.15; color: #2b261f; }
-.cq-map-pct { text-align: right; line-height: 1; }
-.cq-map-pct span { display: block; font-size: 9px; letter-spacing: 0.14em; color: #9b9080; margin-bottom: 3px; }
-.cq-map-pct b { font-family: var(--cq-latin); font-size: 26px; font-weight: 700; color: #2b261f; }
-.cq-map-pct b em { font-style: normal; font-family: inherit; font-size: 11px; color: #6b6154; margin-left: 1px; }
-.cq-map-wrap { position: relative; }
-.cq-svg { display: block; width: 100%; height: auto; user-select: none; touch-action: manipulation; }
+.tz-map-head { display: flex; align-items: flex-end; justify-content: space-between; padding: 2px 8px 0; position: relative; z-index: 1; }
+.tz-map-kicker { font-family: var(--tz-mono); font-size: 9px; letter-spacing: 0.18em; color: #c25a2b; }
+.tz-map-head h3 { margin: 2px 0 0; font-family: var(--tz-serif); font-size: 22px; font-weight: 900; letter-spacing: 0.1em; line-height: 1.15; color: #2b261f; }
+.tz-map-pct { text-align: right; line-height: 1; }
+.tz-map-pct span { display: block; font-size: 9px; letter-spacing: 0.14em; color: #9b9080; margin-bottom: 3px; }
+.tz-map-pct b { font-family: var(--tz-latin); font-size: 26px; font-weight: 700; color: #2b261f; }
+.tz-map-pct b em { font-style: normal; font-family: inherit; font-size: 11px; color: #6b6154; margin-left: 1px; }
+.tz-map-wrap { position: relative; }
+.tz-svg { display: block; width: 100%; height: auto; user-select: none; touch-action: manipulation; }
 
-.cq-prov {
+.tz-prov {
   stroke: rgba(46, 41, 33, 0.3); stroke-width: 0.9; stroke-linejoin: round; cursor: pointer;
   transition: fill 0.22s ease, stroke 0.18s ease;
 }
-.cq-prov:hover { stroke: #2b261f; stroke-width: 1.6; }
-.cq-prov.visited { stroke: rgba(46, 41, 33, 0.42); }
-.cq-prov.flash { animation: cqPulse 0.5s ease-out; }
-@keyframes cqPulse {
+.tz-prov:hover { stroke: #2b261f; stroke-width: 1.6; }
+.tz-prov.visited { stroke: rgba(46, 41, 33, 0.42); }
+.tz-prov.flash { animation: tzPulse 0.5s ease-out; }
+@keyframes tzPulse {
   0% { filter: brightness(1.5) drop-shadow(0 0 6px rgba(217, 122, 60, 0.85)); }
   100% { filter: brightness(1); }
 }
-.cq-plabel {
+.tz-plabel {
   font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; font-weight: 600;
   text-anchor: middle; dominant-baseline: central; pointer-events: none;
   transition: fill 0.22s ease; letter-spacing: 0.04em;
 }
-.cq-plabel.outer { paint-order: stroke; stroke: rgba(248, 243, 233, 0.92); stroke-width: 3px; stroke-linejoin: round; }
-.cq-leader { stroke: rgba(46, 41, 33, 0.45); stroke-width: 1; pointer-events: none; }
-.cq-hit { fill: transparent; cursor: pointer; }
-.cq-sea-bg { fill: #f2ebdb; }
-.cq-sea-ctx { fill: #e7ddc8; }
-.cq-sea-dash { fill: rgba(78, 66, 50, 0.78); }
-.cq-sea-isles { fill: #6e5f49; }
-.cq-sea-border { fill: none; stroke: rgba(46, 41, 33, 0.38); stroke-width: 1; }
-.cq-sea-label { font-family: var(--cq-serif); font-size: 11px; font-weight: 500; fill: #6b6154; letter-spacing: 0.08em; }
-.cq-map-foot {
+.tz-plabel.outer { paint-order: stroke; stroke: rgba(248, 243, 233, 0.92); stroke-width: 3px; stroke-linejoin: round; }
+.tz-leader { stroke: rgba(46, 41, 33, 0.45); stroke-width: 1; pointer-events: none; }
+.tz-hit { fill: transparent; cursor: pointer; }
+.tz-sea-bg { fill: #f2ebdb; }
+.tz-sea-ctx { fill: #e7ddc8; }
+.tz-sea-dash { fill: rgba(78, 66, 50, 0.78); }
+.tz-sea-isles { fill: #6e5f49; }
+.tz-sea-border { fill: none; stroke: rgba(46, 41, 33, 0.38); stroke-width: 1; }
+.tz-sea-label { font-family: var(--tz-serif); font-size: 11px; font-weight: 500; fill: #6b6154; letter-spacing: 0.08em; }
+.tz-map-foot {
   display: flex; justify-content: space-between; gap: 8px; padding: 2px 8px;
   font-size: 9px; color: #9b9080; letter-spacing: 0.06em;
 }
-.cq-map-foot span:last-child { font-family: var(--cq-mono); font-size: 8.5px; white-space: nowrap; }
+.tz-map-foot span:last-child { font-family: var(--tz-mono); font-size: 8.5px; white-space: nowrap; }
 
 /* ---------- 右侧结果 ---------- */
-.cq-right { display: flex; flex-direction: column; }
-.cq-result-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.cq-result-main { min-width: 0; }
-.cq-eyebrow { font-family: var(--cq-latin); font-style: italic; font-size: 12px; color: var(--accent-strong); letter-spacing: 0.04em; }
-.cq-title { margin-top: 2px; font-family: var(--cq-serif); font-size: 29px; font-weight: 900; letter-spacing: 0.08em; line-height: 1.2; color: var(--ink); white-space: nowrap; }
-.cq-title.max { color: #a8791f; }
-:global(html.dark) .cq-title.max { color: #e0b457; }
-.cq-sub { margin-top: 4px; font-size: 11px; color: var(--ink-soft); line-height: 1.5; }
+.tz-right { display: flex; flex-direction: column; }
+.tz-result-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.tz-result-main { min-width: 0; }
+.tz-eyebrow { font-family: var(--tz-latin); font-style: italic; font-size: 12px; color: var(--accent-strong); letter-spacing: 0.04em; }
+.tz-title { margin-top: 2px; font-family: var(--tz-serif); font-size: 29px; font-weight: 900; letter-spacing: 0.08em; line-height: 1.2; color: var(--ink); white-space: nowrap; }
+.tz-title.max { color: #a8791f; }
+:global(html.dark) .tz-title.max { color: #e0b457; }
+.tz-sub { margin-top: 4px; font-size: 11px; color: var(--ink-soft); line-height: 1.5; }
 
-.cq-ring-wrap { position: relative; width: 74px; height: 74px; flex: none; }
-.cq-ring-wrap svg { width: 74px; height: 74px; transform: rotate(-90deg); }
-.cq-ring-bg { fill: none; stroke: var(--line); stroke-width: 6; }
-.cq-ring-fg { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), stroke 0.3s; }
-.cq-ring-fg.full { stroke: #b8892f; }
-.cq-ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
-.cq-ring-text b { font-family: var(--cq-latin); font-size: 20px; font-weight: 700; color: var(--ink); }
-.cq-ring-text small { margin-top: 2px; font-size: 8px; letter-spacing: 0.1em; color: var(--ink-soft); }
+.tz-ring-wrap { position: relative; width: 74px; height: 74px; flex: none; }
+.tz-ring-wrap svg { width: 74px; height: 74px; transform: rotate(-90deg); }
+.tz-ring-bg { fill: none; stroke: var(--line); stroke-width: 6; }
+.tz-ring-fg { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), stroke 0.3s; }
+.tz-ring-fg.full { stroke: #b8892f; }
+.tz-ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.tz-ring-text b { font-family: var(--tz-latin); font-size: 20px; font-weight: 700; color: var(--ink); }
+.tz-ring-text small { margin-top: 2px; font-size: 8px; letter-spacing: 0.1em; color: var(--ink-soft); }
 
-.cq-score-strip { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 6px; margin-bottom: 9px; }
-.cq-score-cell { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 7px 8px 6px; min-width: 0; }
-.cq-score-cell small { display: block; font-size: 9px; letter-spacing: 0.08em; color: var(--ink-soft); margin-bottom: 2px; white-space: nowrap; }
-.cq-score-cell b { font-family: var(--cq-latin); font-size: 22px; font-weight: 700; line-height: 1; color: var(--ink); }
-.cq-score-cell b em { font-style: normal; font-family: var(--cq-mono); font-size: 9px; font-weight: 400; color: var(--ink-soft); margin-left: 2px; }
-.cq-next {
+.tz-score-strip { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 6px; margin-bottom: 9px; }
+.tz-score-cell { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 7px 8px 6px; min-width: 0; }
+.tz-score-cell small { display: block; font-size: 9px; letter-spacing: 0.08em; color: var(--ink-soft); margin-bottom: 2px; white-space: nowrap; }
+.tz-score-cell b { font-family: var(--tz-latin); font-size: 22px; font-weight: 700; line-height: 1; color: var(--ink); }
+.tz-score-cell b em { font-style: normal; font-family: var(--tz-mono); font-size: 9px; font-weight: 400; color: var(--ink-soft); margin-left: 2px; }
+.tz-next {
   margin: 0 0 10px; padding: 6px 9px; border-radius: 9px;
   border: 1px dashed var(--accent); background: var(--accent-soft);
   font-size: 11.5px; line-height: 1.55; color: var(--ink-2);
 }
-.cq-next b { color: var(--accent-strong); font-weight: 700; }
+.tz-next b { color: var(--accent-strong); font-weight: 700; }
 
-.cq-list-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 6px; }
-.cq-list-head h4 { margin: 0; font-family: var(--cq-serif); font-size: 12.5px; font-weight: 700; letter-spacing: 0.12em; color: var(--ink); }
-.cq-list-head span { font-family: var(--cq-latin); font-size: 11px; color: var(--ink-soft); letter-spacing: 0.04em; }
+.tz-list-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 6px; }
+.tz-list-head h4 { margin: 0; font-family: var(--tz-serif); font-size: 12.5px; font-weight: 700; letter-spacing: 0.12em; color: var(--ink); }
+.tz-list-head span { font-family: var(--tz-latin); font-size: 11px; color: var(--ink-soft); letter-spacing: 0.04em; }
 
-.cq-regions { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
-.cq-region { display: grid; grid-template-columns: 32px 1fr 36px; gap: 7px; align-items: center; font-size: 11px; }
-.cq-region .rname { font-family: var(--cq-serif); font-weight: 600; color: var(--ink-2); letter-spacing: 0.03em; }
-.cq-region-track { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
-.cq-region-fill { height: 100%; border-radius: 99px; background: var(--accent); transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.3s; }
-.cq-region.full .cq-region-fill { background: #b8892f; }
-:global(html.dark) .cq-region.full .cq-region-fill { background: #d9a94a; }
-.cq-region .rcount { font-family: var(--cq-mono); font-size: 9.5px; color: var(--ink-soft); text-align: right; }
-.cq-region.full .rcount { color: #b8892f; font-weight: 600; }
-:global(html.dark) .cq-region.full .rcount { color: #d9a94a; }
+.tz-regions { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.tz-region { display: grid; grid-template-columns: 32px 1fr 36px; gap: 7px; align-items: center; font-size: 11px; }
+.tz-region .rname { font-family: var(--tz-serif); font-weight: 600; color: var(--ink-2); letter-spacing: 0.03em; }
+.tz-region-track { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.tz-region-fill { height: 100%; border-radius: 99px; background: var(--accent); transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.3s; }
+.tz-region.full .tz-region-fill { background: #b8892f; }
+:global(html.dark) .tz-region.full .tz-region-fill { background: #d9a94a; }
+.tz-region .rcount { font-family: var(--tz-mono); font-size: 9.5px; color: var(--ink-soft); text-align: right; }
+.tz-region.full .rcount { color: #b8892f; font-weight: 600; }
+:global(html.dark) .tz-region.full .rcount { color: #d9a94a; }
 
-.cq-badges { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 11px; }
-.cq-badge {
+.tz-badges { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 11px; }
+.tz-badge {
   display: flex; align-items: center; gap: 6px; padding: 5px 6px; min-width: 0;
   border-radius: 9px; border: 1px dashed var(--line-strong); background: transparent;
   opacity: 0.48; transition: opacity 0.25s, border-color 0.25s, background 0.25s, box-shadow 0.25s;
 }
-.cq-badge i {
+.tz-badge i {
   width: 20px; height: 20px; border-radius: 5px; flex: none; display: grid; place-items: center;
-  font-style: normal; font-family: var(--cq-serif); font-size: 11px; font-weight: 700;
+  font-style: normal; font-family: var(--tz-serif); font-size: 11px; font-weight: 700;
   color: #fff8ee; background: var(--line-strong);
 }
-.cq-badge span { font-size: 11px; letter-spacing: 0.03em; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cq-badge.on { opacity: 1; border-style: solid; border-color: var(--accent); background: var(--surface); box-shadow: 0 5px 12px -10px rgba(160, 80, 35, 0.65); }
-.cq-badge.on i { background: linear-gradient(145deg, var(--accent), var(--accent-strong)); box-shadow: inset 0 0 0 1px rgba(255, 244, 228, 0.4); }
-.cq-badge.on span { color: var(--ink); font-weight: 600; }
+.tz-badge span { font-size: 11px; letter-spacing: 0.03em; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tz-badge.on { opacity: 1; border-style: solid; border-color: var(--accent); background: var(--surface); box-shadow: 0 5px 12px -10px rgba(160, 80, 35, 0.65); }
+.tz-badge.on i { background: linear-gradient(145deg, var(--accent), var(--accent-strong)); box-shadow: inset 0 0 0 1px rgba(255, 244, 228, 0.4); }
+.tz-badge.on span { color: var(--ink); font-weight: 600; }
 
 /* ---------- 悬浮提示 / 轻提示 ---------- */
-.cq-tip {
+.tz-tip {
   position: fixed; z-index: 2400; pointer-events: none; transform: translate(-50%, -118%);
   background: rgba(34, 29, 22, 0.94); color: #f8f1e4; padding: 6px 10px; border-radius: 9px;
   font-size: 11.5px; line-height: 1.5; white-space: nowrap;
   box-shadow: 0 12px 22px -12px rgba(0, 0, 0, 0.7);
 }
-.cq-tip b { font-family: var(--cq-serif); font-size: 13px; letter-spacing: 0.06em; margin-right: 5px; }
-.cq-tip small { display: block; margin-top: 1px; color: rgba(248, 241, 228, 0.68); font-size: 10.5px; }
-.cq-toast {
+.tz-tip b { font-family: var(--tz-serif); font-size: 13px; letter-spacing: 0.06em; margin-right: 5px; }
+.tz-tip small { display: block; margin-top: 1px; color: rgba(248, 241, 228, 0.68); font-size: 10.5px; }
+.tz-toast {
   position: fixed; left: 50%; bottom: 26px; z-index: 2500; transform: translate(-50%, 14px);
   background: rgba(34, 29, 22, 0.92); color: #f8f1e4; padding: 8px 16px; border-radius: 999px;
   font-size: 12px; letter-spacing: 0.05em; opacity: 0; pointer-events: none; white-space: nowrap;
   transition: opacity 0.25s, transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.cq-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.tz-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* ---------- 战报预览弹窗 ---------- */
-.cq-report-mask {
+/* ---------- 海报预览弹窗 ---------- */
+.tz-report-mask {
   position: fixed; inset: 0; z-index: 2300; display: flex; align-items: center; justify-content: center; padding: 20px;
   background: rgba(28, 20, 12, 0.66); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
-  animation: cqFade 0.2s ease;
+  animation: tzFade 0.2s ease;
 }
-@keyframes cqFade { from { opacity: 0; } to { opacity: 1; } }
-.cq-report-panel {
+@keyframes tzFade { from { opacity: 0; } to { opacity: 1; } }
+.tz-report-panel {
   background: #f8f2e6; color: #2e2921; border: 1px solid rgba(46, 41, 33, 0.2); border-radius: 18px;
   box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.7); padding: 12px 13px 12px;
   max-width: min(92vw, 720px); max-height: 94vh; display: flex; flex-direction: column; gap: 9px;
-  animation: cqPop 0.26s cubic-bezier(0.2, 0.85, 0.25, 1.05);
+  animation: tzPop 0.26s cubic-bezier(0.2, 0.85, 0.25, 1.05);
 }
-@keyframes cqPop { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: none; } }
-.cq-report-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0; }
-.cq-report-head h3 { margin: 0; font-family: var(--cq-serif); font-size: 16px; font-weight: 700; letter-spacing: 0.1em; }
-.cq-report-head span { margin-left: 8px; font-family: var(--cq-mono); font-size: 9.5px; color: #8c8170; letter-spacing: 0.06em; }
-.cq-report-close {
+@keyframes tzPop { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: none; } }
+.tz-report-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0; }
+.tz-report-head h3 { margin: 0; font-family: var(--tz-serif); font-size: 16px; font-weight: 700; letter-spacing: 0.1em; }
+.tz-report-head span { margin-left: 8px; font-family: var(--tz-mono); font-size: 9.5px; color: #8c8170; letter-spacing: 0.06em; }
+.tz-report-close {
   appearance: none; cursor: pointer; width: 28px; height: 28px; border-radius: 50%;
   border: 1px solid rgba(46, 41, 33, 0.18); background: rgba(255, 253, 247, 0.75);
   color: #6b6154; font-size: 14px; line-height: 1; display: grid; place-items: center;
 }
-.cq-report-close:hover { background: #fffaf0; color: #2e2921; }
-.cq-report-img-wrap {
+.tz-report-close:hover { background: #fffaf0; color: #2e2921; }
+.tz-report-img-wrap {
   display: flex; align-items: center; justify-content: center; background: #ddd2bd;
   border-radius: 10px; padding: 10px; overflow: hidden; min-height: 0;
 }
-.cq-report-img-wrap img { display: block; max-width: 100%; max-height: 66vh; width: auto; height: auto; border-radius: 4px; box-shadow: 0 18px 30px -16px rgba(40, 25, 8, 0.65); }
-.cq-report-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 2px 1px; }
-.cq-report-hint { margin-right: auto; font-size: 11px; color: #6b6154; line-height: 1.5; }
-.cq-report-btn {
+.tz-report-img-wrap img { display: block; max-width: 100%; max-height: 66vh; width: auto; height: auto; border-radius: 4px; box-shadow: 0 18px 30px -16px rgba(40, 25, 8, 0.65); }
+.tz-report-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 2px 1px; }
+.tz-report-hint { margin-right: auto; font-size: 11px; color: #6b6154; line-height: 1.5; }
+.tz-report-btn {
   appearance: none; cursor: pointer; font-family: inherit; font-size: 12.5px; letter-spacing: 0.03em;
   padding: 8px 14px; border-radius: 10px; border: 1px solid rgba(46, 41, 33, 0.18);
   background: rgba(255, 253, 247, 0.8); color: #5b5244; transition: all 0.15s; white-space: nowrap;
 }
-.cq-report-btn:hover { border-color: rgba(46, 41, 33, 0.4); color: #2e2921; }
-.cq-report-btn.primary { border-color: transparent; color: #fff8ef; font-weight: 600; background: linear-gradient(145deg, #d9703f, #c25a2b); box-shadow: 0 10px 20px -12px rgba(170, 80, 35, 0.85); }
-.cq-report-btn.primary:hover { color: #fff8ef; filter: brightness(1.05); }
+.tz-report-btn:hover { border-color: rgba(46, 41, 33, 0.4); color: #2e2921; }
+.tz-report-btn.primary { border-color: transparent; color: #fff8ef; font-weight: 600; background: linear-gradient(145deg, #d9703f, #c25a2b); box-shadow: 0 10px 20px -12px rgba(170, 80, 35, 0.85); }
+.tz-report-btn.primary:hover { color: #fff8ef; filter: brightness(1.05); }
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1080px) {
-  .cq { grid-template-columns: 1fr; gap: 12px; padding: 2px 14px 16px; }
-  .cq-center { order: -1; }
-  .cq-map-card { max-width: 620px; margin: 0 auto; }
+  .tz { grid-template-columns: 1fr; gap: 12px; padding: 2px 14px 16px; }
+  .tz-center { order: -1; }
+  .tz-map-card { max-width: 620px; margin: 0 auto; }
 }
 @media (max-width: 560px) {
-  .cq-report-hint { display: none; }
-  .cq-report-panel { padding: 10px; }
-  .cq-map-head h3 { font-size: 19px; }
-  .cq-map-foot { font-size: 8px; }
+  .tz-report-hint { display: none; }
+  .tz-report-panel { padding: 10px; }
+  .tz-map-head h3 { font-size: 19px; }
+  .tz-map-foot { font-size: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cq-prov, .cq-ring-fg, .cq-region-fill, .cq-badge { transition: none; }
-  .cq-prov.flash { animation: none; }
-  .cq-report-mask, .cq-report-panel { animation: none; }
+  .tz-prov, .tz-ring-fg, .tz-region-fill, .tz-badge { transition: none; }
+  .tz-prov.flash { animation: none; }
+  .tz-report-mask, .tz-report-panel { animation: none; }
 }
 </style>

@@ -1,5 +1,5 @@
-// 中国制霸战报：把当前足迹渲染成一张 1080 × 1500 的宣纸风分享海报（Canvas 2D，无外部依赖）
-import { CHINA_MAP, LEVELS, REGION_ORDER, REGION_TOTAL, BADGES, computeConquest, isOuterLabel } from './chinaConquest.js';
+// 行迹图志海报：把当前足迹渲染成一张 1080 × 1500 的宣纸风分享海报（Canvas 2D，无外部依赖）
+import { ATLAS_MAP, LEVELS, REGION_ORDER, REGION_TOTAL, BADGES, computeAtlas, isOuterLabel } from './travelAtlas.js';
 
 const SERIF = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif';
 const SANS = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", sans-serif';
@@ -31,9 +31,9 @@ function getProvincePath(p) {
 function getSeaPaths() {
   if (!seaPaths) {
     seaPaths = {
-      ctx: new Path2D(CHINA_MAP.sea.ctx),
-      dash: new Path2D(CHINA_MAP.sea.dash),
-      islands: new Path2D(CHINA_MAP.sea.islands),
+      ctx: new Path2D(ATLAS_MAP.sea.ctx),
+      dash: new Path2D(ATLAS_MAP.sea.dash),
+      islands: new Path2D(ATLAS_MAP.sea.islands),
     };
   }
   return seaPaths;
@@ -142,8 +142,8 @@ function drawSeal(ctx, x, y) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `900 23px ${SERIF}`;
-  ctx.fillText('制', -14, 1);
-  ctx.fillText('霸', 14, 1);
+  ctx.fillText('图', -14, 1);
+  ctx.fillText('志', 14, 1);
   ctx.restore();
 }
 
@@ -157,16 +157,16 @@ function drawMap(ctx, state, S) {
   ctx.stroke();
 
   const pad = 14;
-  const mScale = Math.min((card.w - pad * 2) / CHINA_MAP.viewW, (card.h - pad * 2) / CHINA_MAP.viewH);
-  const tx = card.x + (card.w - CHINA_MAP.viewW * mScale) / 2;
-  const ty = card.y + (card.h - CHINA_MAP.viewH * mScale) / 2;
+  const mScale = Math.min((card.w - pad * 2) / ATLAS_MAP.viewW, (card.h - pad * 2) / ATLAS_MAP.viewH);
+  const tx = card.x + (card.w - ATLAS_MAP.viewW * mScale) / 2;
+  const ty = card.y + (card.h - ATLAS_MAP.viewH * mScale) / 2;
   ctx.save();
   ctx.translate(tx, ty);
   ctx.scale(mScale, mScale);
 
   // 省份色块
   ctx.lineJoin = 'round';
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     const lvRaw = state[p.id] || 0;
     const lv = LEVELS[lvRaw] || LEVELS[0];
     const path = getProvincePath(p);
@@ -180,7 +180,7 @@ function drawMap(ctx, state, S) {
   // 引线
   ctx.lineWidth = 1;
   ctx.strokeStyle = 'rgba(46,41,33,0.42)';
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     const L = p.label;
     if (!L.leader) continue;
     ctx.beginPath();
@@ -191,7 +191,7 @@ function drawMap(ctx, state, S) {
 
   // 省名
   ctx.textBaseline = 'middle';
-  for (const p of CHINA_MAP.provinces) {
+  for (const p of ATLAS_MAP.provinces) {
     const L = p.label;
     const lvRaw = state[p.id] || 0;
     const outer = isOuterLabel(p);
@@ -210,7 +210,7 @@ function drawMap(ctx, state, S) {
   }
 
   // 南海诸岛附图
-  const sb = CHINA_MAP.sea.box;
+  const sb = ATLAS_MAP.sea.box;
   roundedPath(ctx, sb.x, sb.y, sb.w, sb.h, sb.r);
   ctx.fillStyle = '#f2ebdb';
   ctx.fill();
@@ -232,7 +232,7 @@ function drawMap(ctx, state, S) {
   ctx.fillStyle = INK_SOFT;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText('南海诸岛', CHINA_MAP.sea.label.x, CHINA_MAP.sea.label.y);
+  ctx.fillText('南海诸岛', ATLAS_MAP.sea.label.x, ATLAS_MAP.sea.label.y);
 
   ctx.restore();
 }
@@ -243,9 +243,9 @@ function drawTitleBlock(ctx, S) {
   ctx.textBaseline = 'alphabetic';
   ctx.font = `600 12px ${SANS}`;
   ctx.fillStyle = ACCENT;
-  spacedText(ctx, 'MY CONQUEST TITLE', 72, resY + 34, 2.4);
+  spacedText(ctx, 'MY ATLAS TITLE', 72, resY + 34, 2.4);
   ctx.font = `900 60px ${SERIF}`;
-  ctx.fillStyle = S.title.name === '中国制霸' ? GOLD : INK;
+  ctx.fillStyle = S.title.name === '行者无疆' ? GOLD : INK;
   spacedText(ctx, S.title.name, 68, resY + 104, 5);
   ctx.font = `500 17px ${SANS}`;
   ctx.fillStyle = INK_SOFT;
@@ -254,7 +254,7 @@ function drawTitleBlock(ctx, S) {
   // 右侧得分
   ctx.font = `600 12px ${SANS}`;
   ctx.fillStyle = INK_SOFT;
-  spacedTextRight(ctx, 'CONQUEST SCORE', 1008, resY + 34, 2);
+  spacedTextRight(ctx, 'ATLAS SCORE', 1008, resY + 34, 2);
   ctx.textAlign = 'right';
   ctx.font = `700 70px ${LATIN}`;
   ctx.fillStyle = INK;
@@ -264,7 +264,7 @@ function drawTitleBlock(ctx, S) {
   ctx.fillText('/ 170', 1008, resY + 138);
   ctx.font = `600 18px ${SANS}`;
   ctx.fillStyle = ACCENT;
-  ctx.fillText(`制霸率 ${S.pct}%`, 1008, resY + 164);
+  ctx.fillText(`点亮率 ${S.pct}%`, 1008, resY + 164);
 
   ctx.fillStyle = 'rgba(46,41,33,0.26)';
   ctx.fillRect(72, resY + 178, 936, 1.4);
@@ -363,15 +363,15 @@ function drawFooter(ctx) {
   ctx.textAlign = 'left';
   ctx.font = `600 13px ${SANS}`;
   ctx.fillStyle = INK_SOFT;
-  spacedText(ctx, '漫迹 MANJI  ·  中国制霸生成器', 72, 1470, 1.6);
+  spacedText(ctx, '漫迹 MANJI  ·  行迹图志', 72, 1470, 1.6);
   ctx.font = `500 13px ${SERIF}`;
   ctx.fillStyle = INK_SOFT;
-  spacedTextRight(ctx, '足迹所至 · 山河皆有回声', 1008, 1470, 2);
+  spacedTextRight(ctx, '足迹所至 · 皆有回声', 1008, 1470, 2);
 }
 
-/** 渲染制霸战报，返回离屏 canvas（1080 × 1500） */
-export function renderConquestReport(state) {
-  const S = computeConquest(state);
+/** 渲染行迹图志海报，返回离屏 canvas（1080 × 1500） */
+export function renderAtlasReport(state) {
+  const S = computeAtlas(state);
   const W = REPORT_WIDTH;
   const H = REPORT_HEIGHT;
   const cv = document.createElement('canvas');
@@ -385,15 +385,15 @@ export function renderConquestReport(state) {
   ctx.textBaseline = 'alphabetic';
   ctx.font = `600 14px ${SANS}`;
   ctx.fillStyle = ACCENT;
-  spacedText(ctx, 'MANJI  ·  CHINA CONQUEST REPORT', 72, 94, 3);
+  spacedText(ctx, 'MANJI  ·  TRAVEL ATLAS REPORT', 72, 94, 3);
   ctx.textAlign = 'left';
   ctx.font = `900 92px ${SERIF}`;
   ctx.fillStyle = INK;
-  spacedText(ctx, '中国制霸', 66, 198, 8);
+  spacedText(ctx, '行迹图志', 66, 198, 8);
   drawSeal(ctx, 968, 150);
   ctx.font = `500 19px ${SANS}`;
   ctx.fillStyle = INK_SOFT;
-  spacedText(ctx, '我的中国足迹 · 34 个省级行政区', 72, 226, 1.4);
+  spacedText(ctx, '我的足迹版图 · 34 个省级行政区', 72, 226, 1.4);
 
   drawMap(ctx, state, S);
   const resY = drawTitleBlock(ctx, S);
