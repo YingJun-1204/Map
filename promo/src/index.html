@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, initial-scale=1">
+  <title>漫迹｜走过的地方，有迹可循。</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div id="viewport">
+  <div id="stage">
+
+    <!-- 纸质底：极淡的中国地图暗纹，贯穿统计 / 双端 / 终幕 -->
+    <div id="paper-bg" class="fill">
+      <img id="paper-map" class="fill-img" src="../assets/ui/map-clean-overview.png" alt="" aria-hidden="true">
+      <div id="paper-tint"></div>
+    </div>
+
+    <!-- ================= 00.00–05.95 墨色云海开场 ================= -->
+    <div id="ink-scene" class="scene fill">
+      <img id="ink-bg" class="fill-img" src="../assets/ui/fog-dark-bg.png" alt="漫迹真实水墨迷雾：深色云海">
+      <div id="ink-shade"></div>
+      <div id="ink-topline">MANJI&nbsp;&nbsp;·&nbsp;&nbsp;TRAVEL ATLAS</div>
+      <div id="ink-topright">A PERSONAL TRAVEL ATLAS</div>
+      <div id="ink-ripples"><i></i><i></i><i></i></div>
+      <div id="ink-light"></div>
+      <div id="ink-coord-block">
+        <div id="ink-place">HUANGSHAN&nbsp;&nbsp;·&nbsp;&nbsp;ANHUI</div>
+        <div id="ink-coord">30.1346° N&nbsp;&nbsp;·&nbsp;&nbsp;118.1665° E</div>
+      </div>
+      <div id="opening-title">
+        <div class="ot-kicker mask"><span id="ot-kicker">A WORLD TO LIGHT UP</span></div>
+        <div class="ot-title-mask"><div class="ot-title" id="ot-title">世界很大。</div></div>
+        <div id="ot-rule"></div>
+      </div>
+    </div>
+
+    <!-- ================= 05.00–12.25 云开见纸 · 品牌 ================= -->
+    <div id="fogbg-scene" class="scene fill">
+      <div id="fogbg-cam" class="fill"><img id="fog-light" class="fill-img" src="../assets/ui/fog-light-bg.png" alt="漫迹真实水墨迷雾：浅色云海"></div>
+      <div id="fogbg-shade"></div>
+    </div>
+    <div id="reveal-rim"></div>
+
+    <aside id="brand-panel">
+      <div class="bp-top" id="bp-top">
+        <div class="seal seal-sm"><span>漫</span><span>迹</span></div>
+        <div>
+          <div class="bp-brand-name">漫迹</div>
+          <div class="bp-brand-sub">旅行足迹地图</div>
+        </div>
+      </div>
+      <div id="bp-main">
+        <div class="bp-kicker mask"><span id="bp-kicker">A PERSONAL TRAVEL ATLAS</span></div>
+        <div class="bp-title-mask"><div class="bp-title" id="bp-title">漫迹</div></div>
+        <div class="bp-rule" id="bp-rule"></div>
+        <div class="bp-tagline-mask"><div class="bp-tagline" id="bp-tagline">把走过的路，<br>留在地图上。</div></div>
+        <div class="bp-words" id="bp-words">点亮&nbsp;&nbsp;·&nbsp;&nbsp;珍藏&nbsp;&nbsp;·&nbsp;&nbsp;回望</div>
+      </div>
+      <div class="bp-foot" id="bp-foot"><span>WINDOWS</span><span class="bp-dot"></span><span>WEB</span></div>
+    </aside>
+
+    <!-- ================= 12.05–22.58 真实界面：迷雾探索 ================= -->
+    <div id="app-scene" class="scene fill">
+      <div id="app-cam" class="fill">
+        <img id="app-still" class="fill-img" src="../assets/ui/map-clean-overview.png" alt="漫迹真实界面：中国足迹总览">
+        <img id="app-seq" class="fill-img" alt="漫迹真实界面：水墨迷雾点亮足迹">
+      </div>
+    </div>
+    <div id="cap1" class="caption-card">
+      <div class="cap-kicker"><span class="cap-num">01</span><span class="cap-slash"></span><span class="cap-cn">迷雾探索</span><span class="cap-en">FOG OF WAR</span></div>
+      <div class="cap-title-mask"><div class="cap-title" id="cap1-title">让走过的路，发光。</div></div>
+      <div class="cap-sub-mask"><div class="cap-sub" id="cap1-sub">水墨云海随足迹散开，<br>连成只属于你的旅程。</div></div>
+    </div>
+    <div id="app-cursor" class="focus-cursor" aria-hidden="true"><i class="fc-halo"></i><i class="fc-ripple"></i><i class="fc-dot"></i></div>
+
+    <!-- ================= 22.00–38.85 纸质舞台：统计 → 徽章 → 中国制霸 → 战报 ================= -->
+    <div id="paper-stage" class="scene fill">
+      <div id="stage-cam" class="fill">
+
+        <div id="card-slot" class="card-slot">
+          <div id="card-tilt" class="card-tilt">
+            <div id="card-zoom" class="card-zoom">
+              <div class="card-shell">
+                <div id="stats-inner" class="card-content">
+                  <img id="stats-img" class="card-img" src="../assets/ui/stats-card-blank.png" alt="漫迹真实界面：旅行统计（数字与柱状图由时间线按真实值演示）">
+                  <div id="stats-overlay"></div>
+                </div>
+                <div id="badge-inner" class="card-content">
+                  <img id="badge-seq-img" class="card-img" alt="漫迹真实界面：足迹徽章 · 3D 小地球">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="conquest-wrap" class="wide-wrap">
+          <div id="conquest-tilt" class="wide-tilt">
+            <div id="conquest-zoom" class="wide-zoom">
+              <div class="wide-shell"><img id="conquest-img" src="../assets/ui/conquest-card.png" alt="漫迹真实界面：中国制霸 · 省级足迹版图"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="report-dim" class="fill"></div>
+        <div id="report-wrap">
+          <div id="report-tilt">
+            <div id="report-zoom">
+              <div class="report-shell"><img id="report-img" src="../assets/ui/report-card.png" alt="漫迹真实界面：我的制霸战报预览"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="card-cursor" class="focus-cursor" aria-hidden="true"><i class="fc-halo"></i><i class="fc-ripple"></i><i class="fc-dot"></i></div>
+      </div>
+    </div>
+
+    <div id="cap2" class="caption-card">
+      <div class="cap-kicker"><span class="cap-num">02</span><span class="cap-slash"></span><span class="cap-cn">旅行统计</span><span class="cap-en">TRAVEL STATS</span></div>
+      <div class="cap-title-mask"><div class="cap-title" id="cap2-title">时间，有了形状。</div></div>
+      <div class="cap-sub-mask"><div class="cap-sub" id="cap2-sub">足迹、城市、年份与照片，<br>汇成你的旅行坐标。</div></div>
+    </div>
+
+    <div id="cap3" class="caption-card">
+      <div class="cap-kicker"><span class="cap-num">03</span><span class="cap-slash"></span><span class="cap-cn">足迹徽章</span><span class="cap-en">FOOTPRINT BADGE</span></div>
+      <div class="cap-title-mask"><div class="cap-title" id="cap3-title">把去过的世界，<br>收进一枚徽章。</div></div>
+      <div class="cap-sub-mask"><div class="cap-sub" id="cap3-sub">一颗可以转动的小地球，<br>记下十一处点亮的地方。</div></div>
+    </div>
+
+    <div id="cap4" class="caption-card cap-top">
+      <div class="cap-kicker"><span class="cap-num">04</span><span class="cap-slash"></span><span class="cap-cn">中国制霸</span><span class="cap-en">CHINA CONQUEST</span></div>
+      <div class="cap-title-mask"><div class="cap-title" id="cap4-title">给走过的省份，盖一个章。</div></div>
+      <div class="cap-sub-mask"><div class="cap-sub" id="cap4-sub">点亮省区、解锁称号，一键生成 1080×1500 战报海报。</div></div>
+    </div>
+
+    <!-- ================= 38.78–43.05 双端 ================= -->
+    <div id="dual-scene" class="scene fill">
+      <div id="dual-cam" class="fill">
+        <div id="dual-headline">
+          <div class="dh-kicker mask"><span id="dh-kicker">DESKTOP + WEB</span></div>
+          <div class="dh-title-mask"><div class="dh-title" id="dh-title">一张地图，随处打开。</div></div>
+        </div>
+
+        <div id="dual-left" class="dual-item">
+          <div class="dual-tilt">
+            <div class="dual-shell"><img src="../assets/ui/desktop-clean.png" alt="漫迹 Windows 桌面版真实界面：全国足迹连线全景"></div>
+          </div>
+          <div class="dual-label" id="label-left"><i></i><span>Windows 桌面版&nbsp;&nbsp;·&nbsp;&nbsp;本地足迹册</span></div>
+        </div>
+
+        <div id="dual-right" class="dual-item">
+          <div class="dual-tilt">
+            <div class="dual-shell"><img src="../assets/ui/web-east-clean.png" alt="漫迹网页版真实界面：华东足迹微距视图"></div>
+          </div>
+          <div class="dual-label" id="label-right"><i></i><span>网页版&nbsp;&nbsp;·&nbsp;&nbsp;map.yingzhengyu.cn</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 42.82–50.00 收束终幕 ================= -->
+    <div id="final-scene" class="scene fill">
+      <div id="final-zoom" class="fill">
+        <div id="final-content" class="fill">
+          <div id="final-coord">30.1346° N&nbsp;&nbsp;·&nbsp;&nbsp;118.1665° E</div>
+          <div id="final-logo">
+            <div class="seal seal-xl" id="final-seal"><span>漫</span><span>迹</span></div>
+            <div class="final-word-mask"><div class="final-word" id="final-word">漫迹</div></div>
+          </div>
+          <div id="final-sub-en">MANJI&nbsp;&nbsp;·&nbsp;&nbsp;A PERSONAL TRAVEL ATLAS</div>
+          <div id="final-rule"></div>
+          <div class="final-tagline-mask"><div id="final-tagline">走过的地方，有迹可循。</div></div>
+          <div class="final-site-mask"><div id="final-site"><span class="fs-name">漫迹</span><i></i><span class="fs-url">map.yingzhengyu.cn</span></div></div>
+          <div id="final-platforms">Windows 桌面版&nbsp;&nbsp;·&nbsp;&nbsp;网页版</div>
+          <div class="corner-mark cm-left">A PERSONAL TRAVEL ATLAS</div>
+          <div class="corner-mark cm-right">MANJI&nbsp;·&nbsp;2026</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="grain"></div>
+    <div id="vignette"></div>
+  </div>
+</div>
+
+<div id="controls">
+  <button id="playBtn" type="button">暂停</button>
+  <input id="scrub" type="range" min="0" max="50" step="0.01" value="0" aria-label="时间线">
+  <span id="timecode">00.00 / 50.00</span>
+</div>
+
+<script src="./timeline.js"></script>
+</body>
+</html>
