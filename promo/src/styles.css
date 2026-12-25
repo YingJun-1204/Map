@@ -41,34 +41,35 @@ img { -webkit-user-drag: none; }
   radial-gradient(ellipse at 82% 86%, rgba(226,212,190,.34), rgba(226,212,190,0) 62%),
   linear-gradient(180deg, rgba(248,244,235,.35), rgba(240,233,219,.48)); }
 
-/* ============ 00.00–05.95 墨色云海开场 ============ */
-#ink-scene { z-index: 1; background: var(--night); overflow: hidden; }
-#ink-bg { filter: brightness(.56) contrast(1.06) saturate(.72) blur(.4px); transform-origin: 50% 50%; will-change: transform, opacity; }
+/* ============ 00.00–05.95 清晰地图 · 坐标开场（默认无迷雾） ============ */
+#ink-scene { z-index: 1; background: var(--paper); overflow: hidden; }
+#ink-bg { filter: saturate(.72) sepia(.12) contrast(.965) brightness(1.035) blur(.2px); transform-origin: 50% 50%; will-change: transform, opacity; }
 #ink-shade { position: absolute; inset: 0; background:
-  radial-gradient(ellipse at 50% 50%, rgba(8,14,20,0) 0%, rgba(8,14,20,.22) 38%, rgba(6,10,15,.66) 100%),
-  linear-gradient(90deg, rgba(6,10,15,.62) 0%, rgba(6,10,15,.34) 34%, rgba(6,10,15,0) 64%); }
-#ink-topline { position: absolute; left: 64px; top: 56px; font-size: 12px; letter-spacing: .34em; color: rgba(240,230,214,.62); font-weight: 500; }
-#ink-topright { position: absolute; right: 64px; top: 56px; font-size: 11px; letter-spacing: .28em; color: rgba(240,230,214,.42); font-weight: 500; }
-#ink-ripples i { position: absolute; left: 50%; top: 50%; width: 150px; height: 150px; margin-left: -75px; margin-top: -75px; border-radius: 50%; border: 1px solid rgba(244,170,120,.55); opacity: 0; will-change: transform, opacity; }
-#ink-light { position: absolute; left: 960px; top: 540px; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #ffd3ae; box-shadow: 0 0 10px 3px rgba(255,190,140,.95), 0 0 34px 12px rgba(244,140,80,.55), 0 0 110px 46px rgba(236,120,60,.24); will-change: transform, opacity; }
-#ink-light::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; background: #fff3e4; filter: blur(1.5px); opacity: .8; }
+  linear-gradient(90deg, rgba(245,240,230,.94) 0%, rgba(245,240,230,.92) 30%, rgba(245,240,230,.66) 43%, rgba(245,240,230,.16) 56%, rgba(245,240,230,0) 68%),
+  radial-gradient(ellipse at 50% 50%, rgba(245,240,230,0) 34%, rgba(245,240,230,.10) 62%, rgba(242,236,224,.42) 100%),
+  linear-gradient(180deg, rgba(246,241,231,.34) 0%, rgba(246,241,231,0) 16%, rgba(246,241,231,0) 84%, rgba(246,241,231,.36) 100%); }
+#ink-topline { position: absolute; left: 64px; top: 56px; font-size: 12px; letter-spacing: .34em; color: rgba(62,54,43,.62); font-weight: 500; }
+#ink-topright { position: absolute; right: 64px; top: 56px; font-size: 11px; letter-spacing: .28em; color: rgba(62,54,43,.44); font-weight: 500; }
+#ink-ripples i { position: absolute; left: 50%; top: 50%; width: 150px; height: 150px; margin-left: -75px; margin-top: -75px; border-radius: 50%; border: 1px solid rgba(201,96,50,.52); opacity: 0; will-change: transform, opacity; }
+#ink-light { position: absolute; left: 960px; top: 540px; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #ffd9b8; box-shadow: 0 0 10px 3px rgba(240,148,92,.92), 0 0 34px 12px rgba(217,112,63,.44), 0 0 110px 46px rgba(217,112,63,.17); will-change: transform, opacity; }
+#ink-light::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; background: #fffaf1; filter: blur(1.5px); opacity: .85; }
 #ink-coord-block { position: absolute; left: 0; right: 0; top: 600px; text-align: center; }
-#ink-place { font-size: 11px; letter-spacing: .34em; color: rgba(244,188,148,.82); font-weight: 500; }
-#ink-coord { margin-top: 12px; font-family: "ManjiGeorgia", Georgia, serif; font-style: italic; font-size: 21px; letter-spacing: .12em; color: rgba(244,235,220,.80); text-shadow: 0 2px 16px rgba(4,8,12,.5); }
+#ink-place { font-size: 11px; letter-spacing: .34em; color: var(--accent-strong); font-weight: 500; }
+#ink-coord { margin-top: 12px; font-family: "ManjiGeorgia", Georgia, serif; font-style: italic; font-size: 21px; letter-spacing: .12em; color: rgba(70,60,46,.82); text-shadow: 0 1px 12px rgba(250,246,238,.9); }
 #opening-title { position: absolute; left: 132px; top: 398px; width: 940px; }
-.ot-kicker { font-size: 12px; letter-spacing: .34em; color: #ec9d70; font-weight: 500; line-height: 1.4; padding-bottom: 2px; }
+.ot-kicker { font-size: 12px; letter-spacing: .34em; color: var(--accent-strong); font-weight: 500; line-height: 1.4; padding-bottom: 2px; }
 .ot-kicker span { display: block; will-change: transform; }
 .ot-title-mask { overflow: hidden; padding: 10px 0 14px; margin: 14px 0 0 -6px; }
-.ot-title { font-family: "ManjiSerif", serif; font-size: 118px; line-height: 1.08; letter-spacing: .05em; color: #f8f1e3; white-space: nowrap; will-change: transform; text-shadow: 0 10px 50px rgba(5,9,13,.5); }
+.ot-title { font-family: "ManjiSerif", serif; font-size: 118px; line-height: 1.08; letter-spacing: .05em; color: var(--ink); white-space: nowrap; will-change: transform; text-shadow: 0 2px 26px rgba(247,242,232,.75); }
 #ot-rule { width: 86px; height: 2px; margin-top: 22px; background: var(--accent); transform-origin: 0 50%; will-change: transform, opacity; }
 
-/* ============ 云开见纸 ============ */
+/* ============ 清晰地图展开（圆蒙版揭示全国清晰底图） ============ */
 #fogbg-scene { z-index: 2; }
 #fogbg-cam { will-change: transform; }
-#fog-light { filter: saturate(.82) contrast(1.04) brightness(1.01); transform-origin: 50% 50%; transform: scale(1.02); }
+#fog-light { filter: saturate(.74) sepia(.13) contrast(.97) brightness(1.035); transform-origin: 50% 50%; transform: scale(1.02); }
 #fogbg-shade { position: absolute; inset: 0; background:
-  radial-gradient(ellipse at 64% 46%, rgba(255,252,245,.34), rgba(255,252,245,0) 58%),
-  linear-gradient(90deg, rgba(245,240,230,.60) 0%, rgba(245,240,230,.12) 34%, rgba(245,240,230,0) 60%); }
+  radial-gradient(ellipse at 64% 46%, rgba(255,252,245,.30), rgba(255,252,245,0) 58%),
+  linear-gradient(90deg, rgba(245,240,230,.62) 0%, rgba(245,240,230,.16) 32%, rgba(245,240,230,0) 56%); }
 #reveal-rim { position: absolute; left: 50%; top: 50%; width: 0; height: 0; border-radius: 50%; border: 2px solid rgba(228,128,76,.92); box-shadow: 0 0 26px rgba(240,150,96,.45), inset 0 0 18px rgba(240,150,96,.22); transform: translate(-50%, -50%); opacity: 0; z-index: 5; pointer-events: none; will-change: width, height, opacity; }
 
 /* ============ 品牌面板 ============ */

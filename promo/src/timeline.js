@@ -1,6 +1,7 @@
 /* 漫迹 50 秒品牌片《点亮》· 确定性时间线
  * 全片所有镜头、相机、物理缓动（Apple 曲线 / Spring）、3D 透视与微交互均由 t（秒）直接计算。
  * 真实界面素材与两段 30fps 逐帧序列（水墨迷雾 / 足迹徽章）来自 MapAdv v1.1.0 实机抓取。
+ * 本版开场（0–12s）使用默认「不开迷雾」的清晰地图近景与全国底图；水墨迷雾仅作为 01 号可选功能在真实界面单独演示。
  */
 (async () => {
   'use strict';
@@ -69,7 +70,7 @@
 
   // ================= 时间线（50.0s） =================
   const T = {
-    // 墨色云海开场
+    // 清晰地图 · 坐标开场（默认无迷雾）
     inkFadeIn: [0.00, 0.90],
     lightIn: [0.22, 0.98],
     coordIn: [0.88, 1.62],
@@ -78,7 +79,7 @@
     otTitleIn: [2.05, 3.05],
     otRuleIn: [2.85, 3.45],
     otOut: [4.44, 5.12],
-    // 圆蒙版云开见纸
+    // 圆蒙版揭示全国清晰地图
     reveal: [5.00, 5.88],
     inkOut: [5.36, 5.94],
     // 品牌面板
@@ -92,9 +93,10 @@
     bpWords: [8.12, 8.70],
     bpFoot: [8.12, 8.70],
     bpTextOut: [10.64, 11.12],
-    wash: [11.52, 12.12],
-    // 真实界面 · 迷雾探索
-    appIn: [12.05, 12.66],
+    // 清晰底图 → 真实界面：直接叠化，不再经过空白纸面
+    wash: [11.64, 12.18],
+    // 真实界面（默认清晰地图；迷雾为功能演示）
+    appIn: [11.70, 12.26],
     fogClick1: 13.25,
     fogOffClick: 16.62,
     fogToStill: [17.10, 17.42],
@@ -426,16 +428,17 @@
       el.paperMap.style.opacity = n(lerp(0.085, 0.045, E.apple(prog(t, 42.6, 44.2))));
     }
 
-    // ---------- 00.00–05.94 墨色云海开场 ----------
+    // ---------- 00.00–05.94 清晰地图 · 坐标开场 ----------
     {
       const inkO = t < T.inkOut[0] ? 1 : 1 - E.apple(prog(t, T.inkOut[0], T.inkOut[1]));
       el.inkScene.style.visibility = inkO > 0.001 ? 'visible' : 'hidden';
       el.inkScene.style.opacity = n(inkO);
       if (inkO > 0.001) {
         const p = E.inOutSine(prog(t, 0, 6.0));
-        el.inkBg.style.transform = `translate3d(${n(lerp(-10, 10, p))}px, ${n(lerp(5, -5, p))}px, 0) scale(${n(lerp(1.07, 1.15, p))})`;
-        el.inkBg.style.opacity = n(lerp(0.34, 1, E.apple(prog(t, T.inkFadeIn[0], T.inkFadeIn[1]))));
-        el.inkShade.style.opacity = n(lerp(0.75, 1, E.apple(prog(t, 0, 1.0))));
+        // 以黄山坐标（画面正中）为原点缓慢推进，坐标光点始终落在同一处
+        el.inkBg.style.transform = `translate3d(${n(lerp(-5, 5, p))}px, 0, 0) scale(${n(lerp(1.08, 1.16, p))})`;
+        el.inkBg.style.opacity = n(lerp(0.62, 1, E.apple(prog(t, T.inkFadeIn[0], T.inkFadeIn[1]))));
+        el.inkShade.style.opacity = n(lerp(0.84, 1, E.apple(prog(t, 0, 1.0))));
         // 顶部微文案
         const topO = E.apple(prog(t, 0.50, 1.25)) * (1 - E.apple(prog(t, 4.35, 4.95)));
         el.inkTopline.style.opacity = n(topO);
@@ -476,7 +479,7 @@
       }
     }
 
-    // ---------- 圆蒙版云开见纸 ----------
+    // ---------- 圆蒙版揭示全国清晰地图 ----------
     {
       const rp = E.apple(prog(t, T.reveal[0], T.reveal[1]));
       // 以实测几何（画面外接圆）为单位扩张圆形蒙版，保证 0.8s 内全程可见扩张过程
@@ -533,7 +536,7 @@
       }
     }
 
-    // ---------- 真实界面 · 迷雾探索 ----------
+    // ---------- 真实界面：默认清晰地图 → 点开「迷雾」单独演示 → 关闭回到清晰地图 ----------
     {
       const appO = E.apple(prog(t, T.appIn[0], T.appIn[1])) * (1 - E.apple(prog(t, T.appOut[0], T.appOut[1])));
       const appActive = appO > 0.001;

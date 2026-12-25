@@ -14,7 +14,7 @@ promo/
 │  ├─ styles.css      品牌色、字体、纸纹、暗角、2.5D 透视、卡片与字幕卡
 │  └─ timeline.js     唯一时间轴：T 常量 + Apple/Spring 缓动 + 序列帧按需解码 + 预览控件
 ├─ assets/
-│  ├─ ui/             真实界面静帧、卡片、云海底图、geo_*.json 实测几何
+│  ├─ ui/             真实界面静帧、卡片、清晰底图（map-clear-*.png）、云海底图、geo_*.json 实测几何
 │  ├─ seq/            fog_seq（110 帧）、badge_seq（160 帧）30fps 实机逐帧序列
 │  └─ fonts/          本地字体（未入库，见下）
 ├─ audio/             music_raw_b.m4a、final_mix.wav
@@ -50,6 +50,7 @@ node capture_v3.mjs           # 总览 / 统计卡 / 中国制霸 / 战报 / 迷
 node capture_badge_v3.mjs     # 足迹徽章 160 帧序列
 node capture_bg_web_v3.mjs    # 网页端华东视图与浅/深云海底图
 node capture_desktop_v3.mjs   # 真实 漫迹.exe（需已构建 desktop/release/win-unpacked）
+node capture_clear_v4.mjs     # 默认无雾的清晰全国总览 map-clear-bg.png 与黄山坐标近景 map-clear-close.png（开场 / 品牌页背景）
 ```
 
 抓取结果先落到 `promo/.work/capture/`，筛选后复制到 `assets/ui` 与 `assets/seq`（`stats-card-blank.png` 为擦除数字与柱条后的底板，配套几何见 `assets/ui/geo_stats.json`）。

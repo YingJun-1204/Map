@@ -105,10 +105,11 @@ place(clicks, soft_tick(peak=0.0126, f_hi=1460, f_lo=350, decay=0.014, body=0.05
 place(clicks, soft_tick(peak=0.0134, f_hi=1380, f_lo=335, decay=0.015, body=0.052, seed=6), 35.70, pan=0.14)
 
 # —— 轻柔的纸页 / 云气转场（不抢戏）——
-place(clicks, paper_swish(dur=0.92, peak=0.0024, seed=11, center=1500), 5.00, pan=0.0)      # 圆蒙版云开见纸
+place(clicks, paper_swish(dur=0.85, peak=0.0016, seed=10, center=1500), 0.10, pan=0.0)      # 开场清晰地图自纸面缓缓显影
+place(clicks, paper_swish(dur=0.92, peak=0.0024, seed=11, center=1500), 5.00, pan=0.0)      # 圆蒙版展开全国清晰地图
 place(clicks, paper_swish(dur=0.62, peak=0.0017, seed=12, center=1450), 6.42, pan=-0.18)    # 品牌纸面板滑入
 place(clicks, paper_swish(dur=0.55, peak=0.0015, seed=13, center=1450), 10.78, pan=-0.22)   # 纸面板滑出
-place(clicks, paper_swish(dur=0.60, peak=0.0020, seed=14, center=1500), 12.02, pan=0.0)     # 过渡到真实界面
+place(clicks, paper_swish(dur=0.60, peak=0.0020, seed=14, center=1500), 11.86, pan=0.0)     # 清晰底图叠化到真实界面
 place(clicks, paper_swish(dur=2.95, peak=0.0022, seed=15, center=1200, width=0.62), 13.25, pan=-0.06)  # 水墨云海涌入
 place(clicks, paper_swish(dur=1.05, peak=0.0019, seed=16, center=1250, width=0.62), 16.62, pan=-0.06)  # 云散
 place(clicks, paper_swish(dur=0.55, peak=0.0017, seed=17, center=1500), 22.00, pan=0.0)     # 真实界面退场、纸面舞台入场
