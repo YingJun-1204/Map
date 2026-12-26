@@ -25,6 +25,7 @@ const MapView = lazyView(() => import('./components/MapView.vue'));
 const BookMenu = lazyView(() => import('./components/BookMenu.vue'));
 const FootprintForm = lazyView(loadFootprintForm);
 const StatsModal = lazyView(() => import('./components/StatsModal.vue'));
+const AlbumImportModal = lazyView(() => import('./components/AlbumImportModal.vue'));
 const AuthModal = lazyView(loadAuthModal);
 const AccountSecurityModal = lazyView(() => import('./components/AccountSecurityModal.vue'));
 const LightboxView = lazyView(() => import('./components/LightboxView.vue'));
@@ -65,7 +66,7 @@ function resetBookView() {
   mapClickSeq++;
   selectedId.value = tempPin.value = flyTarget.value = null;
   ui.lightbox = ui.form = null;
-  ui.route = ui.stats = addMode.value = menuOpen.value = false;
+  ui.route = ui.stats = ui.album = addMode.value = menuOpen.value = false;
   clearFilters();
   if (!isDemo.value) setPhotoOwner(user.value.id, expireSession);
 }
@@ -168,7 +169,9 @@ const ui = reactive({
   settingsFocus: 'top', // 'key' 时打开设置后滚动到高德 Key 区域
   security: false, // 账号与安全（修改密码 + 登录邮箱）
   route: false, // 连线设置（勾选参与连线的足迹）
+  album: false, // 相册落痕：从照片 EXIF 生成足迹
 });
+const albumBusy = ref(false);
 const formSeq = ref(0);
 const formBusy = ref(false);
 const formError = ref('');
@@ -190,7 +193,8 @@ watch(() => user.value?.id, (id) => {
     demoBooks = null;
     ui.lightbox = null;
     ui.form = null;
-    ui.security = ui.timeline = ui.route = ui.stats = false;
+    ui.security = ui.timeline = ui.route = ui.stats = ui.album = false;
+    albumBusy.value = false;
     menuOpen.value = false;
   }
 }, { flush: 'sync' });
@@ -203,6 +207,7 @@ function expireSession() {
   footprints.value = [];
   storage.value = selectedId.value = tempPin.value = null;
   addMode.value = false;
+  ui.album = false;
   clearFilters();
 }
 if (sessionChannel) {
@@ -659,6 +664,8 @@ async function logout() {
   ui.stats = false;
   ui.form = null;
   ui.route = false;
+  ui.album = false;
+  albumBusy.value = false;
   routeBusy.value = false;
   routeItemBusy.value = null;
   tempPin.value = null;
@@ -924,6 +931,56 @@ function openStats() {
   ui.stats = true;
 }
 
+/* --------------------------- 相册落痕（EXIF） --------------------------- */
+
+function openAlbumImport() {
+  if (!requireAuth()) return;
+  menuOpen.value = false;
+  addMode.value = false;
+  tempPin.value = null;
+  selectedId.value = null;
+  ui.timeline = false;
+  ui.stats = false;
+  albumBusy.value = false;
+  ui.album = true;
+}
+
+function closeAlbumImport({ saved = 0 } = {}) {
+  if (albumBusy.value) return;
+  ui.album = false;
+  if (saved > 0) toast(`已从相册生成 ${saved} 个足迹`, 'success');
+}
+
+/** 供相册落痕弹窗逐个保存候选足迹：沿用现有 saveFootprint，成功后即时更新地图与容量 */
+async function saveAlbumCluster(payload) {
+  const epoch = sessionEpoch;
+  const res = await saveFootprint(payload);
+  if (epoch !== sessionEpoch) throw new Error('登录状态已变化，请重新登录后再试');
+  if (res?.footprint) upsertFootprint(res.footprint);
+  if (res?.storage) storage.value = res.storage;
+  return res;
+}
+
+function onAlbumDone({ footprints: saved = [], count = 0, photoCount = 0, skippedPhotos = 0 } = {}) {
+  albumBusy.value = false;
+  ui.album = false;
+  const total = count || saved.length;
+  if (!total) return;
+  if (hasFilter.value) clearFilters();
+  const parts = [`已从相册生成 ${total} 个足迹`];
+  if (photoCount) parts.push(`归档 ${photoCount} 张照片`);
+  if (skippedPhotos > 0) parts.push(`${skippedPhotos} 张未导入`);
+  toast(parts.join('，'), 'success');
+
+  // 定位到最新生成的一个足迹并打开详情，其余足迹已同步点亮在地图上
+  const latest = [...saved].sort((a, b) =>
+    String(b.visitDate || '').localeCompare(String(a.visitDate || '')) || (Number(b.id) || 0) - (Number(a.id) || 0))[0];
+  if (latest) {
+    selectedId.value = latest.id;
+    flyTarget.value = { lng: latest.lng, lat: latest.lat, zoom: null, ...flyPads(), ts: Date.now() };
+  }
+}
+
 function toggleTheme() {
   theme.value = theme.value === 'dark' ? 'light' : 'dark';
   menuOpen.value = false;
@@ -1031,6 +1088,7 @@ function onKeyUpdated(res) {
 function onKey(e) {
   if (e.key !== 'Escape') return;
   if (closePrompt.value) { answerClose('cancel'); return; }
+  if (ui.album) return; // 相册落痕弹窗在捕获阶段自行处理 Esc，避免保存中误关
   if (ui.lightbox) { ui.lightbox = null; return; }
   if (ui.route) { if (!routeBusy.value) ui.route = false; return; }
   if (ui.security) { if (!securityBusy.value) ui.security = false; return; }
@@ -1150,6 +1208,10 @@ onBeforeUnmount(() => {
       <button type="button" class="nav-btn" :disabled="!user" title="旅行统计" @click="openStats">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
         <span>统计</span>
+      </button>
+      <button type="button" class="nav-btn album-entry" :disabled="!user" title="相册落痕：从照片的拍摄地点自动生成足迹" @click="openAlbumImport">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="5" width="17.2" height="14" rx="3" /><circle cx="8.7" cy="9.7" r="1.35" /><path d="m4.2 16.2 4.5-4 3.2 2.7 2.9-2.4 5.2 4.4" /></svg>
+        <span>相册</span>
       </button>
       <span class="nav-divider"></span>
       <button
@@ -1280,7 +1342,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 新手引导 / 空状态 -->
-    <div v-if="!booting && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route" class="onboarding-wrap">
+    <div v-if="!booting && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route && !ui.album" class="onboarding-wrap">
       <div v-if="desktop && !user" class="onboarding glass">
         <h2 class="serif">未能打开本地足迹册</h2>
         <button type="button" class="btn primary" @click="reload">重新加载</button>
@@ -1416,6 +1478,15 @@ onBeforeUnmount(() => {
       @updated="onKeyUpdated"
       @check-update="checkUpdate"
       @install-update="installUpdate"
+    />
+
+    <AlbumImportModal
+      v-if="ui.album && user"
+      :reverse-enabled="config.hasAmap && !isDemo"
+      :save-cluster="saveAlbumCluster"
+      @close="closeAlbumImport"
+      @done="onAlbumDone"
+      @busy="albumBusy = $event"
     />
 
     <!-- 桌面版：关闭窗口二次确认 -->
