@@ -257,6 +257,16 @@ check('列表按日期倒序，照片顺序与编辑响应一致', listAfterRout
 check('批量保存连线：只保留指定足迹', saveOne.status === 200 && saveOne.data.footprintIds?.length === 1 && listAfterRoute.find((f) => f.id === fp2.id)?.inRoute === true && listAfterRoute.find((f) => f.id === fp.id)?.inRoute === false, JSON.stringify(saveOne.data));
 const saveBoth = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id, fp2.id] } });
 check('批量保存连线：去重并恢复两站', saveBoth.status === 200 && saveBoth.data.footprintIds?.length === 2);
+const saveModes = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { [fp2.id]: 'ferry' } } });
+const afterModes = (await call('/api/footprints')).data.footprints || [];
+check('批量保存连线：可逐段设置交通方式', saveModes.status === 200
+  && saveModes.data.modes?.[fp2.id] === 'ferry'
+  && afterModes.find((f) => f.id === fp2.id)?.routeMode === 'ferry'
+  && afterModes.find((f) => f.id === fp.id)?.routeMode === 'auto', JSON.stringify(saveModes.data));
+const badMode = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { [fp2.id]: 'rocket' } } });
+check('连线交通方式非法值返回 400', badMode.status === 400);
+const badModeId = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { 99999999: 'plane' } } });
+check('连线交通方式包含不存在的足迹返回 400', badModeId.status === 400);
 const badRouteIds = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, 99999999] } });
 check('批量保存包含不存在的足迹返回 400', badRouteIds.status === 400);
 

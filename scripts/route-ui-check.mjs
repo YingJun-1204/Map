@@ -68,8 +68,12 @@ try {
   await browser.waitFor("document.querySelector('.fab')", 8000);
   await sleep(900);
 
-  // 1. 初始：全部 11 站参与连线
-  const initial = await browser.eval("({ badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line') })");
+  // 1. 初始：全部 11 站参与连线（地图连线已改为独立 Canvas 图层）
+  const routeVisible = `(() => {
+    const c = document.querySelector('canvas.map-route');
+    return !!c && getComputedStyle(c).visibility !== 'hidden' && c.width > 0 && c.height > 0;
+  })()`;
+  const initial = await browser.eval(`({ badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: ${routeVisible} })`);
   log('初始连线', initial);
   if (initial.badge !== '11' || !initial.line) throw new Error(`初始连线状态异常: ${JSON.stringify(initial)}`);
   // 聚类中的站点也要计数，避免筛选后残留或重复添加标记。
@@ -80,20 +84,20 @@ try {
   for (const [label, count] of [['美食', 1], ['住宿', 0], ['全部类型', 11]]) {
     await browser.eval(`[...document.querySelectorAll('.f-chip')].find(b => b.textContent.includes('${label}')).click()`);
     await browser.waitFor(`document.querySelectorAll('.tl-card').length === ${count}
-      && (${visibleCount}) === ${count} && !!document.querySelector('.journey-line') === ${count >= 2}`, 5000);
+      && (${visibleCount}) === ${count} && (${routeVisible}) === ${count >= 2}`, 5000);
   }
   await browser.click('.top-actions .nav-btn');
   await browser.waitFor("!document.querySelector('.timeline-panel')", 5000);
   console.log('✓ 筛选后列表、聚类及连线同步（11 → 1 → 0 → 11）');
-  await browser.eval("window.initialLine = document.querySelector('.journey-line'); true");
+  await browser.eval("window.initialLine = document.querySelector('canvas.map-route'); true");
 
   // 2. 打开连线设置
-  await browser.click('.route-tool .tool-cfg');
+  await browser.click('.route-tool .tool-cfg:not(.route-play)');
   await browser.waitFor("!!document.querySelector('.route-card')", 5000);
   await sleep(400);
-  const modal = await browser.eval("(() => { const c = document.querySelector('.route-card'); return { title: c?.querySelector('h2')?.textContent?.trim(), items: c?.querySelectorAll('.route-item').length, count: c?.querySelector('.route-count')?.textContent?.replace(/\\s+/g,' ').trim() }; })()");
+  const modal = await browser.eval("(() => { const c = document.querySelector('.route-card'); return { title: c?.querySelector('h2')?.textContent?.trim(), items: c?.querySelectorAll('.route-item').length, count: c?.querySelector('.route-count')?.textContent?.replace(/\\s+/g,' ').trim(), modeButtons: c?.querySelectorAll('.route-mode').length, legs: c?.querySelectorAll('.route-leg').length }; })()");
   log('连线弹窗', modal);
-  if (modal.title !== '选择连线足迹' || modal.items !== 11 || modal.count !== '已选 11 / 11 站') {
+  if (modal.title !== '选择连线足迹' || modal.items !== 11 || modal.count !== '已选 11 / 11 站' || modal.legs !== 10 || modal.modeButtons !== 40) {
     throw new Error(`连线弹窗异常: ${JSON.stringify(modal)}`);
   }
   await browser.screenshot(path.join(shots, '17-route-modal.png'));
@@ -122,23 +126,45 @@ try {
   const hs = picked.items.find((x) => x.title === '黄山光明顶');
   const xh = picked.items.find((x) => x.title === '西湖断桥残雪');
   if (hs?.order !== '1' || xh?.order !== '2') throw new Error(`连线顺序编号异常: ${JSON.stringify(picked.items)}`);
+  const legInfo = await browser.eval(`(() => {
+    const leg = document.querySelector('.route-leg');
+    const btns = leg ? [...leg.querySelectorAll('.route-mode')] : [];
+    return { count: document.querySelectorAll('.route-leg').length, modes: btns.map((b) => b.getAttribute('aria-label')), active: btns.find((b) => b.getAttribute('aria-pressed') === 'true')?.getAttribute('aria-label') };
+  })()`);
+  log('路段与交通方式', legInfo);
+  if (legInfo.count !== 1 || legInfo.modes.length !== 4 || !['飞机', '火车', '自驾', '轮渡'].includes(legInfo.active)) {
+    throw new Error(`路段交通方式异常: ${JSON.stringify(legInfo)}`);
+  }
+  // 手动把这一小段改为轮渡，验证选择会随保存生效
+  await browser.eval(`[...document.querySelectorAll('.route-leg .route-mode')].find((b) => b.getAttribute('aria-label') === '轮渡').click()`);
+  await sleep(150);
+  const manual = await browser.eval("(() => { const b = [...document.querySelectorAll('.route-leg .route-mode')].find((x) => x.getAttribute('aria-pressed') === 'true'); return { mode: b?.getAttribute('aria-label'), manual: b?.classList.contains('auto') === false, tag: document.querySelector('.route-leg-tag')?.textContent?.replace(/\\s+/g,' ').trim() }; })()");
+  log('手动指定轮渡', manual);
+  if (manual.mode !== '轮渡' || !manual.manual) throw new Error(`手动切换交通方式异常: ${JSON.stringify(manual)}`);
   await browser.screenshot(path.join(shots, '18-route-selected.png'));
 
-  // 4. 保存 → 弹窗关闭、徽标变为 2、折线保留、接口仅两站 inRoute
+  // 4. 保存 → 弹窗关闭、徽标变为 2、Canvas 连线可见、接口仅两站 inRoute 且保留交通方式
   await browser.click('.route-card .modal-foot .primary');
   await browser.waitFor("!document.querySelector('.route-card')", 6000);
   await sleep(900);
   const saved = await browser.eval(`(async () => {
     const list = (await fetch('/api/footprints').then((r) => r.json())).footprints || [];
-    return { badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line'), selected: list.filter((f) => f.inRoute).map((f) => f.title).sort() };
+    const xh = list.find((f) => f.title === '西湖断桥残雪');
+    return { badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: ${routeVisible}, sameCanvas: document.querySelector('canvas.map-route') === window.initialLine, selected: list.filter((f) => f.inRoute).map((f) => f.title).sort(), mode: xh?.routeMode, playBtn: !!document.querySelector('.route-tool .route-play') };
   })()`);
   log('保存后', saved);
-  if (!await browser.eval("document.querySelector('.journey-line') === window.initialLine")) {
-    throw new Error('更改连线时不应重建折线');
-  }
-  if (saved.badge !== '2' || !saved.line || JSON.stringify(saved.selected) !== JSON.stringify(['西湖断桥残雪', '黄山光明顶'])) {
+  if (!saved.sameCanvas) throw new Error('更改连线时不应重建 Canvas 图层');
+  if (saved.badge !== '2' || !saved.line || saved.mode !== 'ferry' || !saved.playBtn || JSON.stringify(saved.selected) !== JSON.stringify(['西湖断桥残雪', '黄山光明顶'])) {
     throw new Error(`批量保存连线异常: ${JSON.stringify(saved)}`);
   }
+  // 4b. 播放旅程：启动后按钮进入 active，稍后停止恢复
+  await browser.click('.route-tool .route-play');
+  await browser.waitFor("document.querySelector('.route-tool .route-play')?.classList.contains('active')", 4000);
+  await sleep(650);
+  await browser.screenshot(path.join(shots, '18b-route-play.png'));
+  await browser.click('.route-tool .route-play');
+  await browser.waitFor("!document.querySelector('.route-tool .route-play')?.classList.contains('active')", 4000);
+  console.log('✓ 旅程播放按钮与 Canvas 航线正常');
 
   // 5. 详情面板移出连线：打开足迹册 → 西湖断桥残雪 → 点击「已加入旅行连线」 → 只剩 1 站，连线隐藏
   await browser.click('.top-actions .nav-btn');
@@ -157,7 +183,7 @@ try {
   await browser.click('.detail-route');
   await browser.waitFor("!document.querySelector('.detail-route.active')", 6000);
   await sleep(600);
-  const detailAfter = await browser.eval("({ active: document.querySelector('.detail-route')?.classList.contains('active'), text: document.querySelector('.detail-route')?.textContent?.replace(/\\s+/g,' ').trim(), badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line') })");
+  const detailAfter = await browser.eval("({ active: document.querySelector('.detail-route')?.classList.contains('active'), text: document.querySelector('.detail-route')?.textContent?.replace(/\\s+/g,' ').trim(), badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: " + routeVisible + " })");
   log('详情连线状态（移出后）', detailAfter);
   if (detailAfter.active || detailAfter.badge !== '1' || detailAfter.line) throw new Error(`详情移出连线异常: ${JSON.stringify(detailAfter)}`);
   await browser.screenshot(path.join(shots, '19-detail-route.png'));
@@ -174,11 +200,11 @@ try {
   await browser.screenshot(path.join(shots, '20-edit-route-check.png'));
   await browser.click('.form-card .modal-foot .primary');
   await browser.waitFor("!document.querySelector('.form-card')", 8000);
-  await browser.waitFor("!!document.querySelector('.journey-line')", 5000);
+  await browser.waitFor(routeVisible, 5000);
   await sleep(500);
   const final = await browser.eval(`(async () => {
     const list = (await fetch('/api/footprints').then((r) => r.json())).footprints || [];
-    return { badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: !!document.querySelector('.journey-line'), selected: list.filter((f) => f.inRoute).map((f) => f.title).sort(), detailActive: !!document.querySelector('.detail-route.active') };
+    return { badge: document.querySelector('.route-tool .tool-count')?.textContent?.trim(), line: ${routeVisible}, selected: list.filter((f) => f.inRoute).map((f) => f.title).sort(), detailActive: !!document.querySelector('.detail-route.active') };
   })()`);
   log('表单重新加入后', final);
   if (final.badge !== '2' || !final.line || !final.detailActive || JSON.stringify(final.selected) !== JSON.stringify(['西湖断桥残雪', '黄山光明顶'])) {

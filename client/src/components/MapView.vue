@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import L from 'leaflet';
 import { MapTiles } from '../mapTiles.js';
 import { FogLayer } from '../fogLayer.js';
+import { RouteLayer } from '../routeLayer.js';
 import 'leaflet.markercluster';
 import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
 
@@ -19,7 +20,7 @@ const props = defineProps({
   flyTarget: { type: Object, default: null }, // { lng, lat, zoom, keepZoom, padLeft, padRight, ts }
 });
 
-const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close']);
+const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change']);
 
 const MIN_ZOOM = 3;
 const MAX_ZOOM = 18;
@@ -35,16 +36,14 @@ let map = null;
 const tileLayers = {}; // 标准/卫星两个瓦片层各保留一份，切换时不重新创建、切回可复用缓存
 let initialFrame;
 let clusterGroup = null;
-let routeCasing = null;
-let routeLine = null;
 let tempMarker = null;
 let fogLayer = null;
+let routeLayer = null;
 let meMarker = null;
 let meCircle = null;
 const markers = new Map(); // id → L.Marker
 const markerSig = new Map(); // id → 标记内容签名（照片/类型/坐标），没变就不重建
 const fpById = new Map(); // id → footprint 对象
-let routePoints = [];
 let appliedSelectedId = props.selectedId ?? null; // 当前已应用到标记上的选中项，避免每次全量遍历
 
 // 高德栅格瓦片（GCJ-02）：标准矢量 / 卫星影像，无需 Key
@@ -165,38 +164,56 @@ function updateSelection() {
 
 /* ----------------------------- route ----------------------------- */
 
-function renderRoute() {
-  if (!map) return;
-  const pts = [];
-  if (props.showRoute) {
-    // 父组件已按日期、id 倒序排列，逆向遍历即为连线顺序。
-    for (let i = props.footprints.length - 1; i >= 0; i--) {
-      const f = props.footprints[i];
-      if (f.inRoute === false || !f.visitDate || !Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
-      const old = routePoints[pts.length];
-      pts.push(old && old[0] === f.lat && old[1] === f.lng ? old : [f.lat, f.lng]);
-    }
+/** 父组件已按日期、id 倒序排列，逆向遍历即为连线顺序（最早 → 最晚）。 */
+function buildRouteStops() {
+  const stops = [];
+  for (let i = props.footprints.length - 1; i >= 0; i--) {
+    const f = props.footprints[i];
+    if (f.inRoute === false || !f.visitDate || !Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
+    stops.push({
+      id: f.id,
+      lat: f.lat,
+      lng: f.lng,
+      routeMode: f.routeMode || 'auto',
+    });
   }
-  if (pts.length < 2) {
-    routeCasing?.remove();
-    routeLine?.remove();
-    routePoints = [];
-    return;
-  }
-  if (pts.length === routePoints.length && pts.every((p, i) => p === routePoints[i])) return;
-  routePoints = pts;
-  if (routeLine) {
-    routeCasing.setLatLngs(pts).addTo(map);
-    routeLine.setLatLngs(pts).addTo(map);
-    return;
-  }
+  return stops;
+}
 
-  routeCasing = L.polyline(pts, {
-    weight: 7, opacity: 0.7, color: '#ffffff', lineCap: 'round', lineJoin: 'round', className: 'journey-casing', interactive: false,
-  }).addTo(map);
-  routeLine = L.polyline(pts, {
-    weight: 3.5, opacity: 0.95, color: '#d9703f', dashArray: '1 10', lineCap: 'round', lineJoin: 'round', className: 'journey-line', interactive: false,
-  }).addTo(map);
+function syncRoute() {
+  const stops = buildRouteStops();
+  routeLayer?.setStops(stops);
+  fogLayer?.setRoute(stops, props.showRoute);
+}
+
+/** 播放旅行连线：播放前若整条线路没有完全在视野内，先温和地把镜头带到能看到全程的位置 */
+function toggleRoutePlayback() {
+  if (!routeLayer || !props.showRoute) return false;
+  if (routeLayer.isPlaying()) {
+    routeLayer.stop();
+    return false;
+  }
+  const stops = buildRouteStops();
+  if (stops.length < 2) return false;
+  const bounds = L.latLngBounds(stops.map((s) => [s.lat, s.lng]));
+  const nw = map.latLngToContainerPoint(bounds.getNorthWest());
+  const se = map.latLngToContainerPoint(bounds.getSouthEast());
+  const span = Math.max(Math.abs(se.x - nw.x), Math.abs(se.y - nw.y));
+  // 线路出界，或缩得太小（例如相邻两站被图钉盖住）时，先把镜头带到能看清整段旅程的位置
+  if (!map.getBounds().contains(bounds) || span < 150) {
+    const narrow = window.innerWidth < 720;
+    map.fitBounds(bounds, {
+      paddingTopLeft: L.point(narrow ? 28 : 56, 92),
+      paddingBottomRight: L.point(narrow ? 28 : 420, narrow ? 150 : 84),
+      maxZoom: 10,
+      animate: true,
+    });
+  }
+  return routeLayer.play();
+}
+
+function stopRoutePlayback() {
+  routeLayer?.stop();
 }
 
 /* --------------------------- temp search pin --------------------------- */
@@ -393,6 +410,13 @@ onMounted(() => {
   fogLayer.setPoints(props.footprints);
   fogLayer.setEnabled(props.fog);
 
+  routeLayer = new RouteLayer(map, {
+    theme: props.theme,
+    onPlaybackChange: (playing) => emit('route-play-change', playing),
+  });
+  syncRoute();
+  routeLayer.setEnabled(props.showRoute);
+
   clusterGroup = L.markerClusterGroup({
     showCoverageOnHover: false,
     spiderfyOnMaxZoom: true,
@@ -416,7 +440,6 @@ onMounted(() => {
   // 先让底图和控件进入绘制队列，再批量挂载已有足迹。
   initialFrame = requestAnimationFrame(() => {
     syncMarkers();
-    renderRoute();
   });
   renderTempPin();
   if (props.flyTarget) flyToTarget(props.flyTarget);
@@ -428,6 +451,8 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(initialFrame);
   fogLayer?.destroy();
   fogLayer = null;
+  routeLayer?.destroy();
+  routeLayer = null;
   markers.clear();
   markerSig.clear();
   fpById.clear();
@@ -439,16 +464,25 @@ onBeforeUnmount(() => {
 
 watch(() => props.mapStyle, (s) => setTiles(s));
 watch(() => props.fog, (on) => fogLayer?.setEnabled(on));
-watch(() => props.theme, (t) => fogLayer?.setTheme(t));
-watch(() => props.footprints, (list) => fogLayer?.setPoints(list));
+watch(() => props.theme, (t) => {
+  fogLayer?.setTheme(t);
+  routeLayer?.setTheme(t);
+});
+watch(() => props.footprints, (list) => {
+  fogLayer?.setPoints(list);
+  syncRoute();
+});
 // 足迹数组每次变化都是新数组（新增/更新/删除/筛选都会替换），不必 deep 遍历；syncMarkers 内部再做增量 diff
 watch([() => props.footprints, () => props.tempPin?.footprintId ?? null], syncMarkers);
-watch([() => props.footprints, () => props.showRoute], renderRoute);
+watch(() => props.showRoute, (on) => {
+  routeLayer?.setEnabled(on);
+  syncRoute();
+});
 watch(() => props.selectedId, updateSelection);
 watch(() => props.tempPin, renderTempPin);
 watch(() => props.flyTarget, (t) => flyToTarget(t));
 
-defineExpose({ locateUser });
+defineExpose({ locateUser, toggleRoutePlayback, stopRoutePlayback });
 </script>
 
 <template>

@@ -70,6 +70,7 @@ if (local) {
 } else app.use(web);
 
 const CATEGORIES = ['城市', '自然', '人文', '美食', '住宿', '其他'];
+const ROUTE_MODES = ['auto', 'plane', 'train', 'drive', 'ferry'];
 const MAX_NOTES = 5000;
 const MAX_PHOTO_TOTAL = 10;
 
@@ -189,6 +190,7 @@ function serializeFootprint(row, photoRows = []) {
     visitDate: row.visit_date,
     notes: row.notes,
     inRoute: row.in_route !== 0,
+    routeMode: ROUTE_MODES.includes(row.route_mode) ? row.route_mode : 'auto',
     photos: photoRows.map((p) => ({
       id: p.id,
       url: `/api/photos/${p.filename}`,
@@ -689,7 +691,8 @@ app.patch('/api/footprints/:id/route', requireBook, (req, res, next) => {
   }
 });
 
-// 批量保存连线选择：传入要参与连线的足迹 id 列表，其余全部移出连线
+// 批量保存连线选择与交通方式：传入要参与连线的足迹 id 列表，其余全部移出连线；
+// modes 可选，形如 { [footprintId]: 'auto' | 'plane' | 'train' | 'drive' | 'ferry' }。
 app.put('/api/route', requireBook, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
@@ -697,12 +700,24 @@ app.put('/api/route', requireBook, (req, res, next) => {
     if (!Array.isArray(raw) || raw.length > 1000) throw httpError(400, '参数不正确');
     const ids = [...new Set(raw.map(Number))];
     if (!ids.every((id) => Number.isInteger(id) && id > 0)) throw httpError(400, '参数不正确');
-    const ownedRows = db.prepare(`SELECT id, in_route FROM footprints WHERE ${inBook}`).all(...scope(req));
-    const owned = new Set(ownedRows.map((r) => r.id));
+    const ownedRows = db.prepare(`SELECT id, in_route, route_mode FROM footprints WHERE ${inBook}`).all(...scope(req));
+    const owned = new Map(ownedRows.map((r) => [r.id, r]));
     if (ids.some((id) => !owned.has(id))) throw httpError(400, '包含不存在的足迹');
+    const modes = new Map();
+    if (req.body?.modes != null) {
+      const rawModes = req.body.modes;
+      if (typeof rawModes !== 'object' || Array.isArray(rawModes)) throw httpError(400, '参数不正确');
+      for (const [key, value] of Object.entries(rawModes)) {
+        const id = Number(key);
+        if (!Number.isInteger(id) || id <= 0 || !owned.has(id)) throw httpError(400, '包含不存在的足迹');
+        if (typeof value !== 'string' || !ROUTE_MODES.includes(value)) throw httpError(400, '交通方式参数不正确');
+        modes.set(id, value);
+      }
+    }
     const wanted = new Set(ids);
     const ts = nowIso();
     const update = db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND ${inBook}`);
+    const updateMode = db.prepare(`UPDATE footprints SET route_mode = ?, updated_at = ? WHERE id = ? AND ${inBook}`);
     let changed = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -712,13 +727,18 @@ app.put('/api/route', requireBook, (req, res, next) => {
           update.run(nextVal, ts, row.id, ...scope(req));
           changed += 1;
         }
+        const nextMode = modes.get(row.id);
+        if (nextMode && nextMode !== row.route_mode) {
+          updateMode.run(nextMode, ts, row.id, ...scope(req));
+          changed += 1;
+        }
       }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
-    res.json({ ok: true, footprintIds: ids, changed });
+    res.json({ ok: true, footprintIds: ids, changed, modes: Object.fromEntries(modes) });
   } catch (err) {
     next(err);
   }

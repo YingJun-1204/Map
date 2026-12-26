@@ -61,6 +61,7 @@ export const demoFootprints = places.map(({ photo, ...place }, index) => ({
   ...place,
   id: index + 1,
   inRoute: true,
+  routeMode: 'auto',
   photos: photo ? [{
     id: index + 1,
     name: `${photo}.jpg`,

@@ -64,7 +64,7 @@ watch(() => props.footprint?.id, () => { confirming.value = false; });
           </span>
           <span class="detail-route-text">
             <strong>{{ inRoute ? '已加入旅行连线' : '未加入旅行连线' }}</strong>
-            <small>{{ inRoute ? '和其它已选足迹按访问日期依次相连' : '加入后，开启「连线」时按日期顺序相连' }}</small>
+            <small>{{ inRoute ? '按日期依次相连，可在连线设置中切换交通方式' : '加入后，开启「连线」时按日期顺序相连' }}</small>
           </span>
           <span class="detail-route-act">{{ routeBusy ? '保存中…' : (inRoute ? '移出' : '加入') }}</span>
         </button>

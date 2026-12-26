@@ -177,6 +177,7 @@ const formBusy = ref(false);
 const formError = ref('');
 const routeBusy = ref(false);
 const routeItemBusy = ref(null);
+const routePlaying = ref(false);
 const authBusy = ref(false);
 const authError = ref('');
 const toasts = ref([]);
@@ -1009,6 +1010,7 @@ function openRouteManager() {
     openAuth('login');
     return;
   }
+  mapRef.value?.stopRoutePlayback?.();
   routeBusy.value = false;
   menuOpen.value = false;
   ui.timeline = false;
@@ -1020,15 +1022,24 @@ function closeRouteManager() {
   ui.route = false;
 }
 
-async function saveRouteSelection(ids) {
+function toggleRoutePlayback() {
+  if (!showRoute.value) return;
+  const next = mapRef.value?.toggleRoutePlayback?.();
+  if (typeof next === 'boolean') routePlaying.value = next;
+}
+
+async function saveRouteSelection(payload) {
   if (routeBusy.value) return;
+  const ids = Array.isArray(payload) ? payload : payload?.footprintIds;
+  const modes = Array.isArray(payload) || !payload?.modes ? null : payload.modes;
+  if (!Array.isArray(ids)) return;
   const epoch = sessionEpoch;
   routeBusy.value = true;
   try {
-    const res = isDemo.value ? { footprintIds: ids } : await api.saveRoute(ids);
+    const res = isDemo.value ? { footprintIds: ids, modes } : await api.saveRoute(ids, modes);
     if (epoch !== sessionEpoch) return;
     const selected = new Set(res.footprintIds || ids);
-    footprints.value = applyRouteSelection(footprints.value, selected);
+    footprints.value = applyRouteSelection(footprints.value, selected, res.modes || modes);
     ui.route = false;
     const n = selected.size;
     toast(n < 2 ? '已保存连线设置，至少选择 2 站才会显示连线' : `已保存旅行连线（${n} 站）`, 'success');
@@ -1184,6 +1195,7 @@ onBeforeUnmount(() => {
       @temp-detail="onTempDetail"
       @temp-refine="onTempRefine"
       @temp-close="onTempClose"
+      @route-play-change="routePlaying = $event"
     />
 
     <!-- 品牌 -->
@@ -1298,10 +1310,23 @@ onBeforeUnmount(() => {
           <em v-if="user && routeSelectedCount" class="tool-count" title="已加入连线的足迹数">{{ routeSelectedCount }}</em>
         </button>
         <button
+          v-if="showRoute && routeSelectedCount >= 2"
+          type="button"
+          class="tool-cfg route-play"
+          :class="{ active: routePlaying }"
+          :aria-pressed="routePlaying"
+          :title="routePlaying ? '停止播放旅程' : '播放旅程：沿连线依次走过每一站'"
+          aria-label="播放旅程"
+          @click="toggleRoutePlayback"
+        >
+          <svg v-if="!routePlaying" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor" /></svg>
+        </button>
+        <button
           type="button"
           class="tool-cfg"
-          title="选择参与连线的足迹"
-          aria-label="选择参与连线的足迹"
+          title="选择连线足迹与交通方式"
+          aria-label="选择连线足迹与交通方式"
           @click="openRouteManager"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
