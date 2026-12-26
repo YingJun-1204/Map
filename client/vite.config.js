@@ -29,6 +29,8 @@ export default defineConfig({
         manualChunks(id) {
           if (id.endsWith('.css') || !id.includes('node_modules')) return undefined;
           if (id.includes('leaflet')) return 'leaflet';
+          // exifr 只在打开「相册落痕」时按需加载，不并进首屏 vendor
+          if (/[\\/]node_modules[\\/]exifr[\\/]/.test(id)) return undefined;
           if (id.includes('/vue/') || id.includes('@vue/')) return 'vue';
           return 'vendor';
         },
