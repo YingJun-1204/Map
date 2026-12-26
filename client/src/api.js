@@ -53,7 +53,10 @@ export const api = {
   createFootprint: (formData) => request('/api/footprints', { method: 'POST', body: formData }),
   updateFootprint: (id, formData) => request(`/api/footprints/${id}`, { method: 'PUT', body: formData }),
   setFootprintRoute: (id, inRoute) => request(`/api/footprints/${id}/route`, { method: 'PATCH', body: { inRoute } }),
-  saveRoute: (footprintIds) => request('/api/route', { method: 'PUT', body: { footprintIds } }),
+  saveRoute: (footprintIds, modes) => request('/api/route', {
+    method: 'PUT',
+    body: modes && Object.keys(modes).length ? { footprintIds, modes } : { footprintIds },
+  }),
   deleteFootprint: (id) => request(`/api/footprints/${id}`, { method: 'DELETE' }),
   reverse: (lng, lat) => request(`/api/reverse?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`),
   amapSettings: () => request('/api/settings/amap'),

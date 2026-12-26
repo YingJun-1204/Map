@@ -389,11 +389,15 @@ html.dark .cluster-badge { border-color: #2a251e; }
   box-shadow: 0 0 0 4px rgba(47, 127, 120, 0.3), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
-/* 足迹连线 */
-.journey-line { animation: dashmove 1.8s linear infinite; }
-.journey-casing { stroke: #ffffff; }
-html.dark .journey-casing { stroke: #1c1915; }
-@keyframes dashmove { to { stroke-dashoffset: -22; } }
+/* 足迹连线：独立 Canvas 图层（位于迷雾之上、标记之下） */
+.map-route {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  will-change: transform;
+}
 
 /* ==========================================================================
    顶部：品牌、搜索、操作
@@ -1848,6 +1852,13 @@ html.dark .year-bar { background: linear-gradient(to top, #e58a57, #f3b387); }
 }
 .tool-cfg svg { width: 15px; height: 15px; }
 .tool-cfg:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.tool-cfg.route-play svg { width: 14px; height: 14px; }
+.tool-cfg.route-play.active {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.tool-cfg.route-play.active:hover { color: #fff; background: var(--accent-strong); }
 
 .detail-route {
   display: flex;
@@ -1931,9 +1942,16 @@ html.dark .detail-route-act { background: rgba(255, 255, 255, 0.08); }
 .route-toggle-text strong { font-size: 13px; color: var(--ink); }
 .route-toggle-text em { font-style: normal; font-size: 11.5px; color: var(--ink-soft); line-height: 1.5; }
 
-.route-card { max-width: 540px; }
-.route-body { gap: 12px; }
+.route-card { max-width: 900px; width: min(900px, calc(100vw - 32px)); }
+.route-body { gap: 12px; padding-bottom: 16px; }
 .route-desc { margin: 0; font-size: 13px; line-height: 1.72; color: var(--ink-2); }
+.route-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 16px;
+  align-items: start;
+}
+.route-col { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .route-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .route-count { font-size: 13px; color: var(--ink-2); }
 .route-count strong { color: var(--accent-strong); font-size: 16px; margin: 0 2px; font-variant-numeric: tabular-nums; }
@@ -1946,6 +1964,7 @@ html.dark .detail-route-act { background: rgba(255, 255, 255, 0.08); }
   font-size: 12.5px;
   cursor: pointer;
   border-radius: 6px;
+  white-space: nowrap;
 }
 .route-link:hover:not(:disabled) { text-decoration: underline; }
 .route-link:disabled { opacity: 0.45; cursor: default; }
@@ -1953,7 +1972,7 @@ html.dark .detail-route-act { background: rgba(255, 255, 255, 0.08); }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(46vh, 380px);
+  max-height: min(48vh, 430px);
   overflow-y: auto;
   padding-right: 2px;
   scrollbar-width: thin;
@@ -2024,17 +2043,139 @@ html.dark .detail-route-act { background: rgba(255, 255, 255, 0.08); }
   border: 1px solid var(--line);
 }
 .route-item.active .route-state { color: var(--accent-strong); border-color: rgba(217, 112, 63, 0.35); }
-.route-empty {
-  padding: 26px 12px;
+.route-empty,
+.route-legs-empty {
+  padding: 24px 14px;
   text-align: center;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.72;
   border: 1px dashed var(--line);
   border-radius: 12px;
 }
+
+/* 右栏：逐段交通方式 */
+.route-col-legs {
+  padding-left: 16px;
+  border-left: 1px dashed var(--line);
+  align-self: stretch;
+}
+.route-legs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-height: 36px; }
+.route-legs-head strong { display: block; font-size: 13px; color: var(--ink); }
+.route-legs-head small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ink-soft); line-height: 1.45; }
+.route-legs {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: min(48vh, 430px);
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.route-legs::-webkit-scrollbar { width: 6px; }
+.route-legs::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
+.route-leg {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.route-leg-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.route-leg-index {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.route-leg-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.route-leg-title i { font-style: normal; color: var(--ink-soft); padding: 0 2px; font-weight: 400; }
+.route-leg-km { flex-shrink: 0; font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.route-leg-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.route-leg-tag {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.route-leg-tag.manual { color: var(--accent-strong); }
+.route-modes { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.route-mode {
+  --mode: var(--accent);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--mode);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.route-mode svg { width: 14px; height: 14px; }
+.route-mode:hover:not(:disabled) { border-color: var(--mode); background: var(--surface-2); }
+/* 自动推荐：描边高亮但不实心，提示这是按距离推荐的结果 */
+.route-mode.active.auto {
+  border-color: var(--mode);
+  color: var(--mode);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--mode);
+}
+/* 手动指定：实心填充 */
+.route-mode.active:not(.auto) {
+  border-color: var(--mode);
+  background: var(--mode);
+  color: #fff;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.16);
+}
+.route-mode:disabled { opacity: 0.55; cursor: wait; }
+.route-mode.mode-plane { --mode: #c2582f; }
+.route-mode.mode-train { --mode: #2f6b5f; }
+.route-mode.mode-drive { --mode: #a8752f; }
+.route-mode.mode-ferry { --mode: #2d6f8c; }
+html.dark .route-mode.mode-plane { --mode: #e58a57; }
+html.dark .route-mode.mode-train { --mode: #5b9d91; }
+html.dark .route-mode.mode-drive { --mode: #c49a55; }
+html.dark .route-mode.mode-ferry { --mode: #5a9ab5; }
+
+@media (max-width: 760px) {
+  .route-card { width: calc(100vw - 16px); }
+  .route-grid { grid-template-columns: 1fr; gap: 12px; }
+  .route-col-legs { padding-left: 0; padding-top: 12px; border-left: none; border-top: 1px dashed var(--line); }
+  .route-list { max-height: 30vh; }
+  .route-legs { max-height: 30vh; }
+}
 @media (max-width: 520px) {
   .route-state { display: none; }
-  .route-list { max-height: 44vh; }
+  .route-list { max-height: 32vh; }
+  .route-legs { max-height: 34vh; }
+  .route-mode { width: 30px; height: 30px; }
 }
 .as-actions { display: flex; justify-content: flex-start; }
 .as-actions .btn { padding: 9px 16px; font-size: 13.5px; }

@@ -1,4 +1,7 @@
 import L from 'leaflet';
+import {
+  greatCirclePoints, haversineKm, normalizeRouteMode, resolveRouteMode, groundCurveScreenPts,
+} from './routes.js';
 
 /**
  * 迷雾探索图层（WebGL 水墨立体云海版）
@@ -112,6 +115,11 @@ function radiusForZoom(z) {
   return clamp(104 * Math.pow(1.3, z - 4.6), 64, 320);
 }
 
+/** 路线两侧拨开的窄走廊半宽（CSS 像素）：随缩放略增，保持「能看清轨迹」但不做大片真空 */
+function routeHalfWidthForZoom(z) {
+  return clamp(24 * Math.pow(1.08, z - 5.5), 20, 34);
+}
+
 /* ---------------------------- 可平铺噪声贴图 ---------------------------- */
 
 function mulberry32(seed) {
@@ -220,6 +228,8 @@ precision mediump float;
 varying vec2 v_uv;
 
 uniform sampler2D u_noise;
+uniform sampler2D u_routeMask; // 路线走廊蒙版：alpha = 离路线越近越亮
+uniform float u_routeOn;     // 是否有可见连线（0/1），无连线时采样结果乘 0
 uniform vec2  u_css;         // 视口 CSS 尺寸
 uniform float u_time;        // 秒
 uniform float u_fade;        // 迷雾显隐总控 0..1
@@ -370,9 +380,13 @@ void main() {
   col = mix(col, shadeCloud(litC, cC.x), aC);
   alpha = alpha + aC * (1.0 - alpha);
 
-  /* ---------- 3. 足迹并集 SDF + 噪声扰动边界 + 边缘立体感 ---------- */
+  /* ---------- 3. 足迹并集 SDF / 路线走廊 + 噪声扰动边界 + 边缘立体感 ---------- */
+  vec4 e1 = nz((px + u_world1) / 520.0 + vec2(0.0, u_time * 0.0022));
+  vec4 e2 = nz((px + u_world2) / 185.0 + vec2(3.1, -u_time * 0.0065));
+
   float clearMask = 0.0;
   float boundaryProx = 0.0;
+  float dug = 0.0;
   if (u_cnt > 0) {
     float d = 1.0e4;
     for (int i = 0; i < MAX_PTS; i++) {
@@ -384,22 +398,33 @@ void main() {
       d = mix(di, d, h) - 44.0 * h * (1.0 - h);
     }
     // 低频噪声扰动距离场边缘：丝缕吞吐的不规则云絮边，而不是正圆羽化
-    vec4 e1 = nz((px + u_world1) / 520.0 + vec2(0.0, u_time * 0.0022));
-    vec4 e2 = nz((px + u_world2) / 185.0 + vec2(3.1, -u_time * 0.0065));
     float sd = d + (e1.r - 0.5) * 200.0 + (e2.b - 0.5) * 80.0;
     float edgeW = 42.0 + 26.0 * e2.a;
     clearMask = 1.0 - smoothstep(-edgeW, edgeW, sd);
     boundaryProx = smoothstep(-250.0, -6.0, sd);
+    dug = smoothstep(-12.0, 42.0, sd) * (1.0 - smoothstep(42.0, 170.0, sd)) * 0.48;
+  }
+
+  // 路线走廊：只沿航线窄幅拨开云雾，蒙版 alpha 越高越靠近轨迹；用缩小振幅的低频噪声咬出云絮边，
+  // 走廊中心（rm≈1）始终完全透出，边缘则参差吞吐，避免生硬的等宽真空带
+  float rm = texture2D(u_routeMask, v_uv).a * u_routeOn;
+  float routeNoise = ((e2.b - 0.5) * 0.60 + (e1.r - 0.5) * 0.28) * u_routeOn;
+  float clearRoute = smoothstep(0.42, 0.70, rm + routeNoise);
+  clearMask = max(clearMask, clearRoute);
+  boundaryProx = max(boundaryProx, smoothstep(0.10, 0.50, rm) * 0.5);
+  float dugRoute = smoothstep(0.12, 0.45, rm) * (1.0 - smoothstep(0.45, 0.82, rm));
+  dug = max(dug, dugRoute * 0.42);
+
+  if (u_cnt > 0 || u_routeOn > 0.5) {
     // 外侧厚度阴影：让拨开的洞有「挖开云层」的立体感
-    float dug = smoothstep(-12.0, 42.0, sd) * (1.0 - smoothstep(42.0, 170.0, sd));
-    col = mix(col, u_cDeep, 0.48 * dug);
+    col = mix(col, u_cDeep, dug);
   }
 
   float aFog = alpha * (1.0 - clearMask * 0.988);
   vec3 prem = col * aFog;
 
   // 极轻薄的顶层游云：少量云尾缓慢飘过已点亮区域边缘
-  if (u_cnt > 0) {
+  if (u_cnt > 0 || u_routeOn > 0.5) {
     float wisp = smoothstep(0.50, 0.80, cC.y) * (0.045 + 0.26 * boundaryProx);
     wisp = min(wisp * clearMask, 0.30);
     vec3 wcol = mix(u_cMid, u_cHi, 0.72);
@@ -463,7 +488,7 @@ function webglSupported() {
 }
 
 const UNIFORM_NAMES = [
-  'u_noise', 'u_css', 'u_time', 'u_fade', 'u_pts', 'u_cnt', 'u_reveal', 'u_revealCnt',
+  'u_noise', 'u_routeMask', 'u_routeOn', 'u_css', 'u_time', 'u_fade', 'u_pts', 'u_cnt', 'u_reveal', 'u_revealCnt',
   'u_world1', 'u_world2',
   'u_cellA', 'u_cellB', 'u_cellC',
   'u_offA', 'u_offB', 'u_offC',
@@ -496,9 +521,17 @@ export class FogLayer {
     this.mode = '2d';
     this.program = null;
     this.tex = null;
+    this.routeTex = null;
     this.quadBuf = null;
     this.aPos = -1;
     this.u = {};
+
+    // 路线走廊蒙版：Canvas 2D 画出的柔边亮带（每帧最多按视口更新一次），WebGL 采样其 alpha，
+    // 2D 降级时直接 destination-out；既支持任意多段航线，也避免在片元里逐段求距离拖慢性能
+    this.routeMask = document.createElement('canvas');
+    this.routeMask.width = 1;
+    this.routeMask.height = 1;
+    this.routeCtx = this.routeMask.getContext('2d');
 
     // 先尝试原生 WebGL；不行（不支持或着色器编译失败）就改用 2D 降级
     if (webglSupported() && this._initGL()) {
@@ -528,6 +561,12 @@ export class FogLayer {
     this.knownIds = null;
     this.starts = new Map(); // 足迹 id → 解锁动画起始时间（ms）；等待错峰时可为未来时间
     this.reveals = []; // 独立的 triggerReveal 揭示：{ lat, lng, start }
+    this.routeStops = [];
+    this.routeLegs = [];
+    this.routeSig = '';
+    this._maskKey = '';
+    this._maskUploadedKey = '';
+    this._maskHasPaths = false;
 
     this.enabled = false;
     this.target = 0;
@@ -658,6 +697,22 @@ export class FogLayer {
     gl.generateMipmap(gl.TEXTURE_2D);
     this.tex = tex;
 
+    // 路线走廊蒙版贴图（TEXTURE1，CLAMP_TO_EDGE，线性过滤）
+    if (this.routeTex) { try { gl.deleteTexture(this.routeTex); } catch { /* ignore */ } }
+    const routeTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, routeTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    this.routeTex = routeTex;
+    this._maskUploadedKey = '';
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
@@ -694,6 +749,48 @@ export class FogLayer {
     }
     this.knownIds = nextKnown;
     this.points = next;
+    this.request(true);
+  }
+
+  /**
+   * 同步连线走廊：stops 与 RouteLayer 保持同一份有序站点（{ id, lat, lng, routeMode }）。
+   * 连线可见时，在雾层中沿实际航线窄幅拨开一条柔边走廊，让轨迹不被云雾盖住；
+   * 传入空列表或 visible=false 时恢复完整云海。
+   */
+  setRoute(stops, visible = true) {
+    const list = [];
+    for (const f of stops || []) {
+      if (!f || !Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
+      list.push({
+        id: f.id,
+        lat: f.lat,
+        lng: f.lng,
+        routeMode: normalizeRouteMode(f.routeMode),
+      });
+    }
+    const on = visible !== false && list.length >= 2;
+    const sig = `${on ? '1' : '0'}|${list.map((s) => `${s.id}:${s.lat}:${s.lng}:${s.routeMode}`).join('|')}`;
+    if (sig === this.routeSig) return;
+    this.routeSig = sig;
+    this.routeStops = on ? list : [];
+    this.routeLegs = [];
+    this._maskKey = '';
+    this._maskHasPaths = false;
+    if (on) {
+      for (let i = 1; i < list.length; i += 1) {
+        const from = list[i - 1];
+        const to = list[i];
+        const km = haversineKm(from, to);
+        const mode = resolveRouteMode(to.routeMode, km);
+        this.routeLegs.push({
+          index: i - 1,
+          from,
+          to,
+          mode,
+          geo: mode === 'plane' ? greatCirclePoints(from, to, 48) : null,
+        });
+      }
+    }
     this.request(true);
   }
 
@@ -770,6 +867,7 @@ export class FogLayer {
       try {
         this.gl.deleteProgram(this.program);
         this.gl.deleteTexture(this.tex);
+        if (this.routeTex) this.gl.deleteTexture(this.routeTex);
         this.gl.deleteBuffer(this.quadBuf);
         this.gl.getExtension('WEBGL_lose_context')?.loseContext();
       } catch { /* ignore */ }
@@ -779,6 +877,19 @@ export class FogLayer {
     this.points = [];
     this.reveals = [];
     this.starts.clear();
+    this.routeStops = [];
+    this.routeLegs = [];
+    this.routeSig = '';
+    this._maskKey = '';
+    this._maskUploadedKey = '';
+    this._maskHasPaths = false;
+    if (this.routeMask) {
+      this.routeMask.width = 1;
+      this.routeMask.height = 1;
+    }
+    this.routeCtx = null;
+    this.routeMask = null;
+    this.routeTex = null;
   }
 
   /* ------------------------------ 动画调度 ------------------------------ */
@@ -930,6 +1041,112 @@ export class FogLayer {
     return { zoom, ox: o.x, oy: o.y };
   }
 
+  /* --------------------------- 路线走廊蒙版 --------------------------- */
+
+  /**
+   * 按当前视图把连线走廊画进低分辨率离屏蒙版：
+   *   · 与 RouteLayer 用同一套几何（飞机取大圆采样点，火车 / 自驾 / 轮渡取共享二次贝塞尔）；
+   *   · 多遍不同线宽、不同 alpha 的圆头描边叠出柔边亮带（中心 1，向外渐隐到 0）；
+   *   · 支持跨日期变更线的世界副本；只有视图 / 连线变化才重画，静止漂移时直接复用。
+   * 返回当前是否存在可见的路线走廊。
+   */
+  _updateRouteMask(view) {
+    if (!this.routeLegs.length || this.w <= 0 || this.h <= 0) {
+      this._maskKey = '';
+      this._maskHasPaths = false;
+      return false;
+    }
+    const key = `${this.routeSig}|${view.zoom.toFixed(4)}|${view.ox.toFixed(2)}|${view.oy.toFixed(2)}|${this.w}x${this.h}`;
+    if (key === this._maskKey) return this._maskHasPaths;
+
+    const { w, h } = this;
+    const map = this.map;
+    const zoom = view.zoom;
+    const halfW = routeHalfWidthForZoom(zoom);
+    const worldSize = 256 * Math.pow(2, zoom);
+    const scale = Math.min(0.25, 512 / Math.max(w, h));
+    const mw = Math.max(1, Math.round(w * scale));
+    const mh = Math.max(1, Math.round(h * scale));
+    const mask = this.routeMask;
+    if (mask.width !== mw || mask.height !== mh) {
+      mask.width = mw;
+      mask.height = mh;
+    }
+    const ctx = this.routeCtx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, mw, mh);
+
+    const project = (lat, lng) => {
+      const p = map.project([lat, lng], zoom);
+      return { x: p.x - view.ox, y: p.y - view.oy };
+    };
+    const cullPad = halfW * 1.4 + 70;
+    const paths = [];
+    const addLegPath = (pts) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      if (maxY < -cullPad || minY > h + cullPad) return;
+      const kLo = Math.ceil((-cullPad - maxX) / worldSize);
+      const kHi = Math.floor((w + cullPad - minX) / worldSize);
+      if (kHi < kLo) return;
+      const kEnd = Math.min(kHi, kLo + 2); // 最多画 3 份世界副本，避免极端缩放下无谓描边
+      for (let k = kLo; k <= kEnd; k += 1) {
+        const ox = k * worldSize;
+        const path = new Path2D();
+        path.moveTo(pts[0].x + ox, pts[0].y);
+        for (let i = 1; i < pts.length; i += 1) path.lineTo(pts[i].x + ox, pts[i].y);
+        paths.push(path);
+      }
+    };
+
+    for (const leg of this.routeLegs) {
+      if (leg.mode === 'plane' && leg.geo) {
+        addLegPath(leg.geo.map((g) => project(g.lat, g.lng)));
+      } else {
+        const a = project(leg.from.lat, leg.from.lng);
+        const b = project(leg.to.lat, leg.to.lng);
+        const dx = b.x - a.x;
+        if (dx > worldSize / 2) b.x -= worldSize;
+        else if (dx < -worldSize / 2) b.x += worldSize;
+        addLegPath(groundCurveScreenPts(a, b, leg.index, leg.mode, 28));
+      }
+    }
+
+    if (!paths.length) {
+      this._maskKey = key;
+      this._maskHasPaths = false;
+      return false;
+    }
+
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // 多遍描边叠出柔边：中心 alpha=1，外缘渐隐；Shader 再叠低频噪声咬出云絮般的吞吐边
+    const passes = [
+      [2.2, 0.20],
+      [1.7, 0.32],
+      [1.25, 0.48],
+      [0.9, 0.72],
+      [0.55, 1.0],
+    ];
+    for (const [mul, alpha] of passes) {
+      ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+      ctx.lineWidth = halfW * mul;
+      for (const p of paths) ctx.stroke(p);
+    }
+    this._maskKey = key;
+    this._maskHasPaths = true;
+    return true;
+  }
+
   /* ---------------------------- 每帧几何收集 ---------------------------- */
 
   /**
@@ -1054,6 +1271,23 @@ export class FogLayer {
     // 视口投影：当前视图（静止或缩放动画中的虚拟相机）左上角 → 世界像素
     const view = this._viewAt(now);
     const zoom = view.zoom;
+
+    // 路线走廊蒙版：仅在视图 / 连线变化时重画并上传；着色器采样 alpha 后叠噪声扰动边缘
+    const routeOn = this._updateRouteMask(view);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.routeTex);
+    gl.uniform1i(u.u_routeMask, 1);
+    gl.uniform1f(u.u_routeOn, routeOn ? 1 : 0);
+    if (routeOn && this._maskUploadedKey !== this._maskKey) {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.routeMask);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      this._maskUploadedKey = this._maskKey;
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+
     const anchorPt = this.map.project(ANCHOR, zoom);
     const wrx = view.ox - anchorPt.x;
     const wry = view.oy - anchorPt.y;
@@ -1168,6 +1402,12 @@ export class FogLayer {
         ctx.arc(bx, by, br, 0, TAU);
         ctx.fill();
       }
+    }
+
+    // 路线走廊：用柔边蒙版在足迹擦亮的基础上再擦出一条窄幅通道
+    if (this._updateRouteMask(view)) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(this.routeMask, 0, 0, w, h);
     }
 
     // 涟漪与波前亮边

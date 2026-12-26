@@ -18,14 +18,16 @@ export function upsertSorted(list, fp) {
   return next;
 }
 
-export function applyRouteSelection(list, selected) {
+export function applyRouteSelection(list, selected, modes) {
   let next = list;
   for (let i = 0; i < list.length; i++) {
     const fp = list[i];
     const inRoute = selected.has(fp.id);
-    if ((fp.inRoute !== false) === inRoute) continue;
+    const hasMode = modes != null && Object.prototype.hasOwnProperty.call(modes, fp.id);
+    const routeMode = hasMode ? modes[fp.id] : fp.routeMode;
+    if ((fp.inRoute !== false) === inRoute && fp.routeMode === routeMode) continue;
     if (next === list) next = list.slice();
-    next[i] = { ...fp, inRoute };
+    next[i] = { ...fp, inRoute, ...(hasMode ? { routeMode } : {}) };
   }
   return next;
 }

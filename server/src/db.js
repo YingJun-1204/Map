@@ -83,6 +83,10 @@ const footprintColumns = db.prepare('PRAGMA table_info(footprints)').all().map((
 if (!footprintColumns.includes('in_route')) {
   db.exec('ALTER TABLE footprints ADD COLUMN in_route INTEGER NOT NULL DEFAULT 1');
 }
+// 旧库迁移：抵达这一站的交通方式（auto 为按距离自动推荐，也可显式指定 plane/train/drive/ferry）
+if (!footprintColumns.includes('route_mode')) {
+  db.exec("ALTER TABLE footprints ADD COLUMN route_mode TEXT NOT NULL DEFAULT 'auto'");
+}
 
 // 旧库迁移：补上缩略图字段（空字符串表示没有缩略图，前端回退到原图）
 const photoColumns = db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name);
