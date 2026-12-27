@@ -64,6 +64,15 @@ app.use(compression());
 app.use(express.json({ limit: '256kb' }));
 if (local) {
   app.use('/api/local', local.requireBook);
+  const { session, net } = await import('electron');
+  const { registerTileCache } = await import('./tile-cache.js');
+  // 单独的内存会话，不传递本地窗口凭据或持久化第二份 Chromium 缓存。
+  const tileSession = session.fromPartition('manji-tiles', { cache: false });
+  registerTileCache(app, {
+    file: path.join(path.dirname(config.dataDir), 'tile-cache.sqlite'),
+    online: () => net.isOnline(),
+    fetchTile: (url, options) => tileSession.fetch(url, options),
+  });
   app.post('/api/local/book', local.switchBook);
   app.post('/api/local/books', local.create);
   app.patch('/api/local/books/:id', local.rename);

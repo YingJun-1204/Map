@@ -16,6 +16,31 @@ const props = defineProps({
 });
 const emit = defineEmits(['close', 'updated', 'busy', 'check-update', 'install-update']);
 
+const desktop = window.manjiDesktop?.isDesktop === true;
+const cache = ref(null);
+const cacheBusy = ref(false);
+const confirmClear = ref(false);
+const cacheMessage = ref('');
+const formatBytes = bytes => bytes > 0 && bytes < 1048576
+  ? Math.ceil(bytes / 1024) + ' KB'
+  : (bytes / 1048576).toFixed(bytes % 1048576 ? 1 : 0) + ' MB';
+
+async function loadCache(clear = false) {
+  cacheBusy.value = true;
+  try {
+    cache.value = clear ? await api.clearTileCache() : await api.tileCache();
+    cacheMessage.value = clear ? '离线地图缓存已清空，足迹和照片不受影响。' : '';
+  } catch (err) {
+    cacheMessage.value = err.message || '无法访问离线地图缓存';
+  } finally {
+    cacheBusy.value = confirmClear.value = false;
+  }
+}
+function clearTiles() {
+  if (confirmClear.value) void loadCache(true);
+  else confirmClear.value = true;
+}
+
 const CONSOLE_URL = 'https://console.amap.com/dev/key/app';
 const KEY_RE = /^[A-Za-z0-9]{16,64}$/;
 
@@ -141,6 +166,7 @@ function requestClose() {
 }
 
 onMounted(() => {
+  if (desktop) void loadCache();
   if (props.focusSection === 'key') {
     nextTick(() => {
       keySectionEl.value?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -201,6 +227,26 @@ onMounted(() => {
         </section>
 
         <div class="settings-divider" aria-hidden="true"></div>
+
+        <section v-if="desktop" class="settings-section" aria-labelledby="offline-title">
+          <div class="settings-section-head">
+            <h3 id="offline-title">离线地图缓存</h3>
+            <span v-if="cache">{{ formatBytes(cache.bytes) }} / {{ formatBytes(cache.limit) }}</span>
+          </div>
+          <div class="su-card">
+            <div class="su-main">
+              <strong>{{ cache ? '已缓存 ' + cache.count + ' 张地图瓦片' : '地图缓存' }}</strong>
+              <p class="su-note" role="status">{{ cacheMessage || '自动保存浏览过的标准地图和卫星图。离线可查看已缓存的区域和缩放级别，空间满时优先淘汰最久未使用的瓦片。' }}</p>
+            </div>
+            <div class="su-actions">
+              <button v-if="confirmClear" class="btn ghost" type="button" @click="confirmClear = false">取消</button>
+              <button type="button" class="btn ghost cache-clear" :disabled="cacheBusy || !cache?.count"
+                @click="clearTiles">{{ confirmClear ? '确认清空' : '清空缓存' }}</button>
+            </div>
+          </div>
+          <p v-if="confirmClear" class="su-note">清空后需联网重新浏览地图。足迹、照片和连线将保留。</p>
+        </section>
+        <div v-if="desktop" class="settings-divider" aria-hidden="true"></div>
 
         <!-- 高德地图 Key -->
         <section ref="keySectionEl" class="settings-section" aria-labelledby="settings-key-title">

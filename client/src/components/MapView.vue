@@ -24,6 +24,9 @@ const MIN_ZOOM = 3;
 const MAX_ZOOM = 18;
 
 const el = ref(null);
+const desktop = window.manjiDesktop?.isDesktop === true;
+const offline = ref(desktop && !navigator.onLine);
+function updateNetwork() { offline.value = !navigator.onLine; }
 const zoomLevel = ref(4.6);
 const zoomPercent = computed(() => {
   const pct = ((zoomLevel.value - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
@@ -58,6 +61,7 @@ function setTiles(style) {
   }
   if (!tileLayers[key]) {
     tileLayers[key] = new MapTiles(TILE_URLS[key], {
+      tileStyle: key,
       subdomains: '1234',
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
@@ -464,6 +468,10 @@ function locateUser() {
 /* ----------------------------- lifecycle ----------------------------- */
 
 onMounted(() => {
+  if (desktop) {
+    window.addEventListener('online', updateNetwork);
+    window.addEventListener('offline', updateNetwork);
+  }
   map = L.map(el.value, {
     center: [35.2, 105.5],
     zoom: 4.6,
@@ -516,6 +524,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('online', updateNetwork);
+  window.removeEventListener('offline', updateNetwork);
   cancelAnimationFrame(initialFrame);
   removeFog();
   removeRoute();
@@ -546,6 +556,7 @@ defineExpose({ routeReady, locateUser, toggleRoutePlayback, stopRoutePlayback })
 
 <template>
   <div ref="el" class="map-root" :class="{ 'is-adding': addMode }"></div>
+  <div v-if="offline" class="offline-map-note glass" role="status">已离线 · 仅显示缓存的地图区域和缩放级别</div>
   <div class="zoom-slider glass" role="group" aria-label="地图缩放">
     <button type="button" class="zoom-step" title="放大" aria-label="放大" :disabled="zoomLevel >= MAX_ZOOM" @click="zoomBy(0.5)">+</button>
     <div class="zoom-track">

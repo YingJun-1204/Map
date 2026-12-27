@@ -61,6 +61,8 @@ export const api = {
   }),
   deleteFootprint: (id) => request(`/api/footprints/${id}`, { method: 'DELETE' }),
   reverse: (lng, lat) => request(`/api/reverse?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`),
+  tileCache: () => request('/api/local/tile-cache'),
+  clearTileCache: () => request('/api/local/tile-cache', { method: 'DELETE' }),
   amapSettings: () => request('/api/settings/amap'),
   saveAmapKey: (key) => request('/api/settings/amap', { method: 'POST', body: { key } }),
   async search(q, signal) {

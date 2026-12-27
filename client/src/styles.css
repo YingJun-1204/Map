@@ -116,6 +116,18 @@ html.dark .amap-tiles {
 .map-root.is-adding .leaflet-interactive { cursor: crosshair; }
 
 /* 缩放滑杆（替换右下角 +/− 按钮） */
+.offline-map-note {
+  position: fixed;
+  bottom: 82px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 590;
+  padding: 8px 14px;
+  border-radius: 16px;
+  color: var(--ink-2);
+  font-size: 12px;
+  pointer-events: none;
+}
 .zoom-slider {
   --zoom-track: 112px;
   position: fixed;
