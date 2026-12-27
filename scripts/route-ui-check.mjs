@@ -68,6 +68,17 @@ try {
   await browser.waitFor("document.querySelector('.fab')", 8000);
   await sleep(900);
 
+  if (await browser.eval("!!document.querySelector('canvas.map-route,.route-main.active,.route-play')")) {
+    throw new Error('首次登录不应显示连线');
+  }
+  await browser.click('.route-main');
+  await browser.waitFor("document.querySelector('canvas.map-route')?.style.visibility === 'visible'");
+  await browser.click('.route-main');
+  await browser.waitFor("!document.querySelector('canvas.map-route')");
+  await browser.click('.route-main');
+  await browser.waitFor("document.querySelector('canvas.map-route')?.isConnected");
+  console.log('✓ 连线首次关闭，重复开关后仍可正常显示');
+
   // 1. 初始：全部 11 站参与连线（地图连线已改为独立 Canvas 图层）
   const routeVisible = `(() => {
     const c = document.querySelector('canvas.map-route');
@@ -84,7 +95,7 @@ try {
   for (const [label, count] of [['美食', 1], ['住宿', 0], ['全部类型', 11]]) {
     await browser.eval(`[...document.querySelectorAll('.f-chip')].find(b => b.textContent.includes('${label}')).click()`);
     await browser.waitFor(`document.querySelectorAll('.tl-card').length === ${count}
-      && (${visibleCount}) === ${count} && (${routeVisible}) === ${count >= 2}`, 5000);
+      && (${visibleCount}) === ${count} && (${routeVisible}) === ${count >= 2} && !!document.querySelector('.route-play') === ${count >= 2}`, 5000);
   }
   await browser.click('.top-actions .nav-btn');
   await browser.waitFor("!document.querySelector('.timeline-panel')", 5000);

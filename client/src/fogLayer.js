@@ -1,7 +1,6 @@
 import L from 'leaflet';
-import {
-  greatCirclePoints, haversineKm, normalizeRouteMode, resolveRouteMode, groundCurveScreenPts,
-} from './routes.js';
+import { groundCurveScreenPts } from './routes.js';
+import { observeMotion } from './motion.js';
 
 /**
  * 迷雾探索图层（WebGL 水墨立体云海版）
@@ -17,7 +16,7 @@ import {
  *     朝光方向导数（偏移采样明暗差）做假方向光照，层与层之间不同尺度、流速、视差；
  *   · 地理附着：视口左上角的投影坐标传入 Shader，拖动地图时远景云层慢于近景（视差），
  *     缩放时云团随缩放比例变大并在高倍后收敛为细云，不会死贴在屏幕上；
- *   · 已点亮区域：对所有可见足迹做平滑并集距离场（Smooth Minimum SDF），再用低频噪声
+ *   · 已点亮区域：用平滑并集距离场（Smooth Minimum SDF）结合超量足迹蒙版，再用低频噪声
  *     扰动距离场边缘，得到云絮吞吐的不规则边界；边界外侧留厚度阴影，内侧允许极轻薄
  *     的游云尾飘过；
  *   · 解锁动画（1.8s，整体 easeOutExpo）：涟漪微光 → 风场推开云雾（径向推力 + 涡流 +
@@ -222,8 +221,8 @@ precision highp float;
 precision mediump float;
 #endif
 
-#define MAX_PTS 64
-#define MAX_REVEAL 8
+#define MAX_PTS ${MAX_POINTS}
+#define MAX_REVEAL ${MAX_REVEALS}
 
 varying vec2 v_uv;
 
@@ -451,42 +450,6 @@ void main() {
 
 /* ------------------------- WebGL 支持探测（缓存） ------------------------- */
 
-let WEBGL_OK = null;
-function webglSupported() {
-  if (WEBGL_OK !== null) return WEBGL_OK;
-  try {
-    const c = document.createElement('canvas');
-    const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-    if (!gl) { WEBGL_OK = false; return false; }
-    const compile = (type, src) => {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh);
-        return null;
-      }
-      return sh;
-    };
-    const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
-    const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
-    if (!vs || !fs) { WEBGL_OK = false; return false; }
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    const ok = Boolean(gl.getProgramParameter(prog, gl.LINK_STATUS));
-    gl.deleteProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    WEBGL_OK = ok;
-    return ok;
-  } catch {
-    WEBGL_OK = false;
-    return false;
-  }
-}
-
 const UNIFORM_NAMES = [
   'u_noise', 'u_routeMask', 'u_routeOn', 'u_css', 'u_time', 'u_fade', 'u_pts', 'u_cnt', 'u_reveal', 'u_revealCnt',
   'u_world1', 'u_world2',
@@ -497,7 +460,9 @@ const UNIFORM_NAMES = [
 ];
 
 export class FogLayer {
-  constructor(map, { theme = 'light' } = {}) {
+  constructor(map, { theme = 'light', onHidden, onError } = {}) {
+    this.onError = onError;
+    this.onHidden = onHidden ?? (() => this.destroy());
     this.map = map;
     this.theme = PALETTES[theme] ? theme : 'light';
     this.pal = PALETTES[this.theme];
@@ -533,25 +498,23 @@ export class FogLayer {
     this.routeMask.height = 1;
     this.routeCtx = this.routeMask.getContext('2d');
 
-    // 先尝试原生 WebGL；不行（不支持或着色器编译失败）就改用 2D 降级
-    if (webglSupported() && this._initGL()) {
-      this.mode = 'webgl';
-      this.canvas.dataset.fogRenderer = 'webgl';
-    } else {
-      if (this._glLocked) {
-        // 这张画布已经被 WebGL 上下文占住，换一张新画布再走 2D
-        canvas.remove();
-        this.pane.removeChild(this.pane.lastChild);
-        canvas = L.DomUtil.create('canvas', 'map-fog');
-        canvas.setAttribute('aria-hidden', 'true');
-        canvas.style.visibility = 'hidden';
-        this.pane.appendChild(canvas);
-        this.canvas = canvas;
-      }
-      this.mode = '2d';
-      this.ctx2d = canvas.getContext('2d');
-      this.canvas.dataset.fogRenderer = '2d';
+    // 直接在目标画布编译一次。WebGL 初始化失败时，已绑定的画布不能再切到 2D。
+    try {
+      if (this._initGL()) this.mode = 'webgl';
+    } catch (error) {
+      console.warn('迷雾将使用 Canvas 2D', error);
     }
+    if (this.mode !== 'webgl') {
+      if (this._glLocked) {
+        this._glLocked.getExtension('WEBGL_lose_context')?.loseContext();
+        const fallback = canvas.cloneNode(false);
+        canvas.replaceWith(fallback);
+        this.canvas = canvas = fallback;
+        this._glLocked = null;
+      }
+      this.ctx2d = canvas.getContext('2d');
+    }
+    canvas.dataset.fogRenderer = this.mode;
 
     this.w = 0;
     this.h = 0;
@@ -561,9 +524,7 @@ export class FogLayer {
     this.knownIds = null;
     this.starts = new Map(); // 足迹 id → 解锁动画起始时间（ms）；等待错峰时可为未来时间
     this.reveals = []; // 独立的 triggerReveal 揭示：{ lat, lng, start }
-    this.routeStops = [];
-    this.routeLegs = [];
-    this.routeSig = '';
+    this.routeLegs = null;
     this._maskKey = '';
     this._maskUploadedKey = '';
     this._maskHasPaths = false;
@@ -598,10 +559,14 @@ export class FogLayer {
     this.onContextLost = (e) => {
       e.preventDefault();
       this.glLost = true;
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      if (!this.enabled) this.onHidden();
     };
     this.onContextRestored = () => {
-      this.glLost = false;
-      if (this._initGL()) this.request(true);
+      this.glLost = !this._initGL();
+      if (!this.glLost) this.request(true);
+      else this.onError?.();
     };
 
     map.on('move', this.onMove);
@@ -612,6 +577,24 @@ export class FogLayer {
       canvas.addEventListener('webglcontextlost', this.onContextLost, false);
       canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
     }
+    this.unobserve = observeMotion((hidden, reduced) => {
+      this.reduceMotion = reduced;
+      if (hidden || reduced) {
+        this.starts.clear();
+        this.reveals = [];
+        this.progress = this.target;
+        if (!this.enabled && this.canvas.style.visibility !== 'hidden') {
+          this.onHidden();
+          return;
+        }
+      }
+      if (hidden) {
+        cancelAnimationFrame(this.raf);
+        this.raf = this.prev = 0;
+      } else {
+        this.request(true);
+      }
+    });
     this.resize();
   }
 
@@ -655,8 +638,8 @@ export class FogLayer {
       depth: false,
       stencil: false,
       premultipliedAlpha: true,
-      preserveDrawingBuffer: true, // 便于像素回归检查与截图；开销极小
-      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true, // 支持静止时停止重绘和像素回归检查
+      powerPreference: 'default',
     };
     let gl = null;
     try {
@@ -665,7 +648,7 @@ export class FogLayer {
       gl = null;
     }
     if (!gl) return false;
-    this._glLocked = true;
+    this._glLocked = gl;
 
     if (this.program) { try { gl.deleteProgram(this.program); } catch { /* ignore */ } this.program = null; }
     if (this.tex) { try { gl.deleteTexture(this.tex); } catch { /* ignore */ } this.tex = null; }
@@ -725,6 +708,7 @@ export class FogLayer {
 
   /** 同步足迹列表；检测到新增足迹且迷雾可见时，自动为该点触发「拨开云雾见月明」 */
   setPoints(list) {
+    this.cachedPoints = null;
     const prev = this.knownIds;
     const nextKnown = new Set();
     const next = [];
@@ -733,7 +717,7 @@ export class FogLayer {
       if (!Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
       nextKnown.add(f.id);
       next.push({ id: f.id, lat: f.lat, lng: f.lng });
-      if (prev && !prev.has(f.id) && (this.target > 0 || this.progress > 0)) {
+      if (!this.reduceMotion && prev && !prev.has(f.id) && (this.target > 0 || this.progress > 0)) {
         // 若同一位置刚被 triggerReveal 手动触发过，则复用那个起始时间（避免重复风场）
         const near = this._findRecentManual(f.lat, f.lng, now);
         if (near) {
@@ -752,45 +736,13 @@ export class FogLayer {
     this.request(true);
   }
 
-  /**
-   * 同步连线走廊：stops 与 RouteLayer 保持同一份有序站点（{ id, lat, lng, routeMode }）。
-   * 连线可见时，在雾层中沿实际航线窄幅拨开一条柔边走廊，让轨迹不被云雾盖住；
-   * 传入空列表或 visible=false 时恢复完整云海。
-   */
-  setRoute(stops, visible = true) {
-    const list = [];
-    for (const f of stops || []) {
-      if (!f || !Number.isFinite(f.lat) || !Number.isFinite(f.lng)) continue;
-      list.push({
-        id: f.id,
-        lat: f.lat,
-        lng: f.lng,
-        routeMode: normalizeRouteMode(f.routeMode),
-      });
-    }
-    const on = visible !== false && list.length >= 2;
-    const sig = `${on ? '1' : '0'}|${list.map((s) => `${s.id}:${s.lat}:${s.lng}:${s.routeMode}`).join('|')}`;
-    if (sig === this.routeSig) return;
-    this.routeSig = sig;
-    this.routeStops = on ? list : [];
-    this.routeLegs = [];
-    this._maskKey = '';
+  // 复用连线层的有序航段和大圆采样。航段数组仅在路径变化时替换。
+  setRoute(legs) {
+    const next = legs?.length ? legs : null;
+    if (next === this.routeLegs) return;
+    this.routeLegs = next;
+    this._maskKey = this._maskUploadedKey = '';
     this._maskHasPaths = false;
-    if (on) {
-      for (let i = 1; i < list.length; i += 1) {
-        const from = list[i - 1];
-        const to = list[i];
-        const km = haversineKm(from, to);
-        const mode = resolveRouteMode(to.routeMode, km);
-        this.routeLegs.push({
-          index: i - 1,
-          from,
-          to,
-          mode,
-          geo: mode === 'plane' ? greatCirclePoints(from, to, 48) : null,
-        });
-      }
-    }
     this.request(true);
   }
 
@@ -800,6 +752,7 @@ export class FogLayer {
    * 可调用本方法，它会在该经纬度临时擦亮一片雾并播完 1.8s 动画后收回。
    */
   triggerReveal(latlng) {
+    if (this.reduceMotion) return false;
     if (!(this.target > 0 || this.progress > 0)) return false;
     let lat;
     let lng;
@@ -836,7 +789,9 @@ export class FogLayer {
     if (this.enabled === on) return;
     this.enabled = on;
     this.target = on ? 1 : 0;
-    if (on) {
+    if (!on && (!this.progress || document.hidden || this.reduceMotion || this.glLost)) return this.onHidden();
+    if (this.reduceMotion) this.progress = this.target;
+    if (on && !this.reduceMotion) {
       // 重新开启：所有足迹错峰播放解锁动画
       const now = performance.now();
       this.starts = new Map();
@@ -854,6 +809,7 @@ export class FogLayer {
   }
 
   destroy() {
+    this.unobserve();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.map.off('move', this.onMove);
@@ -871,15 +827,14 @@ export class FogLayer {
         this.gl.deleteBuffer(this.quadBuf);
         this.gl.getExtension('WEBGL_lose_context')?.loseContext();
       } catch { /* ignore */ }
-      this.gl = null;
+      this.gl = this._glLocked = null;
     }
     this.canvas.remove();
+    this.canvas.width = this.canvas.height = 1;
     this.points = [];
     this.reveals = [];
     this.starts.clear();
-    this.routeStops = [];
-    this.routeLegs = [];
-    this.routeSig = '';
+    this.routeLegs = null;
     this._maskKey = '';
     this._maskUploadedKey = '';
     this._maskHasPaths = false;
@@ -895,17 +850,10 @@ export class FogLayer {
   /* ------------------------------ 动画调度 ------------------------------ */
 
   request(force = false) {
+    if (document.hidden || this.glLost) return;
     if (force) this.forceDraw = true;
     if (!(this.target > 0 || this.progress > 0)) return;
     if (!this.raf) this.raf = requestAnimationFrame(this.tick);
-  }
-
-  _hasRevealAnim(now) {
-    if (this.reveals.length) return true;
-    for (const start of this.starts.values()) {
-      if (now - start < REVEAL_MS + 40) return true;
-    }
-    return false;
   }
 
   tick = (now) => {
@@ -922,30 +870,28 @@ export class FogLayer {
       this.forceDraw = true;
     }
 
-    const keep = this.target > 0 || this.progress > 0;
-    if (!keep) {
-      this.canvas.style.visibility = 'hidden';
-      this.prev = 0;
-      this.clear();
-      return;
-    }
+    if (!this.target && !this.progress) return this.onHidden();
 
-    this.resize();
-    const animating = this.progress !== this.target || this._hasRevealAnim(now) || Boolean(this.zoomAnim);
-    // 有解锁动画 / 正在显隐 / 地图在动 → 每帧；纯静止漂移 → ~30fps 足够柔顺
-    if (this.forceDraw || animating || now - this.lastDraw >= 33) {
+    // 2D 雾底没有漂移，揭示结束后只响应地图变化。静态偏好下 WebGL 也只按需绘制。
+    const drifting = this.mode === 'webgl' && !this.reduceMotion;
+    const active = this.progress !== this.target || this.starts.size || this.reveals.length || this.zoomAnim;
+    if (this.forceDraw || active || (drifting && now - this.lastDraw >= 48)) {
+      this.resize();
       this.draw(now);
       this.lastDraw = now;
       this.forceDraw = false;
     }
-    this.raf = requestAnimationFrame(this.tick);
+    if (drifting || this.progress !== this.target || this.starts.size || this.reveals.length || this.zoomAnim) {
+      this.request();
+    }
   };
 
   resize() {
     const size = this.map.getSize();
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = Math.max(1, size.x);
     const h = Math.max(1, size.y);
+    // 限制全屏云海的片元数量，底图、标记和照片不受影响。
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(2560 * 1440 / (w * h)));
     if (this.w === w && this.h === h && this.dpr === dpr) return;
     this.w = w;
     this.h = h;
@@ -955,22 +901,6 @@ export class FogLayer {
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.forceDraw = true;
-  }
-
-  clear() {
-    if (this.mode === 'webgl' && this.gl) {
-      const gl = this.gl;
-      if (!gl.isContextLost()) {
-        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-      }
-      return;
-    }
-    if (this.ctx2d) {
-      this.ctx2d.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx2d.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    }
   }
 
   /* --------------------------- 缩放衔接（虚拟相机） --------------------------- */
@@ -1050,13 +980,17 @@ export class FogLayer {
    *   · 支持跨日期变更线的世界副本；只有视图 / 连线变化才重画，静止漂移时直接复用。
    * 返回当前是否存在可见的路线走廊。
    */
-  _updateRouteMask(view) {
-    if (!this.routeLegs.length || this.w <= 0 || this.h <= 0) {
+  _updateRouteMask(view, extra = null) {
+    if (this.maskPoints !== extra) {
+      this.maskPoints = extra;
+      this._maskKey = this._maskUploadedKey = '';
+    }
+    if ((!this.routeLegs && !extra) || this.w <= 0 || this.h <= 0) {
       this._maskKey = '';
       this._maskHasPaths = false;
       return false;
     }
-    const key = `${this.routeSig}|${view.zoom.toFixed(4)}|${view.ox.toFixed(2)}|${view.oy.toFixed(2)}|${this.w}x${this.h}`;
+    const key = `${view.zoom.toFixed(4)}|${view.ox.toFixed(2)}|${view.oy.toFixed(2)}|${this.w}x${this.h}`;
     if (key === this._maskKey) return this._maskHasPaths;
 
     const { w, h } = this;
@@ -1107,7 +1041,7 @@ export class FogLayer {
       }
     };
 
-    for (const leg of this.routeLegs) {
+    for (const leg of this.routeLegs || []) {
       if (leg.mode === 'plane' && leg.geo) {
         addLegPath(leg.geo.map((g) => project(g.lat, g.lng)));
       } else {
@@ -1120,13 +1054,31 @@ export class FogLayer {
       }
     }
 
-    if (!paths.length) {
+    if (!paths.length && !extra) {
       this._maskKey = key;
       this._maskHasPaths = false;
       return false;
     }
 
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    // 超出着色器 uniform 容量的足迹盖在同一张蒙版，避免丢点或扩大每个像素的循环。
+    if (extra) {
+      if (!this.spot) {
+        const stamp = document.createElement('canvas');
+        stamp.width = stamp.height = 128;
+        const brush = stamp.getContext('2d');
+        const fade = brush.createRadialGradient(64, 64, 29, 64, 64, 64);
+        fade.addColorStop(0, '#fff');
+        fade.addColorStop(1, 'rgba(255,255,255,0)');
+        brush.fillStyle = fade;
+        brush.fillRect(0, 0, 128, 128);
+        this.spot = stamp;
+      }
+      for (const [x, y, r] of extra) {
+        const radius = r * 1.42;
+        ctx.drawImage(this.spot, x - radius, y - radius, radius * 2, radius * 2);
+      }
+    }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     // 多遍描边叠出柔边：中心 alpha=1，外缘渐隐；Shader 再叠低频噪声咬出云絮般的吞吐边
@@ -1157,6 +1109,9 @@ export class FogLayer {
   _collect(now, view) {
     const map = this.map;
     const { w, h } = this;
+    const cached = this.cachedPoints;
+    if (cached && !this.starts.size && !this.reveals.length && cached.w === w && cached.h === h &&
+        view.zoom === cached.zoom && view.ox === cached.ox && view.oy === cached.oy) return cached;
     const zoom = view.zoom;
     const project = (lat, lng) => {
       const p = map.project([lat, lng], zoom);
@@ -1215,21 +1170,14 @@ export class FogLayer {
       }
     }
 
-    // shader 里 uniform 数组有容量上限：超出时保留离屏幕中心最近的（按顺序无关的 smin）
-    let limited = pts;
-    if (pts.length > MAX_POINTS) {
-      const cx = w / 2;
-      const cy = h / 2;
-      limited = pts
-        .map((p) => ({ p, d: (p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy) }))
-        .sort((a, b) => a.d - b.d)
-        .slice(0, MAX_POINTS)
-        .map((x) => x.p);
-    }
+    // 小规模使用精确距离场。按稳定顺序拆出额外的点，避免平移时因远近排序反复换组。
+    const overflow = this.mode === 'webgl' && pts.length > MAX_POINTS ? pts.splice(MAX_POINTS) : null;
     // 解锁动画：最新的优先（进度最小的是刚触发的）
     reveals.sort((a, b) => a[3] - b[3]);
     const revLimited = reveals.slice(0, MAX_REVEALS);
-    return { pts: limited, reveals: revLimited, animating };
+    const result = { pts, overflow, reveals: revLimited, ...view, w, h };
+    if (!animating) this.cachedPoints = result;
+    return result;
   }
 
   /* ------------------------------- 绘制入口 ------------------------------- */
@@ -1265,7 +1213,7 @@ export class FogLayer {
     gl.uniform1i(u.u_noise, 0);
 
     gl.uniform2f(u.u_css, w, h);
-    gl.uniform1f(u.u_time, now * 0.001);
+    gl.uniform1f(u.u_time, this.reduceMotion ? 0 : now * 0.001);
     gl.uniform1f(u.u_fade, easeOutCubic(this.progress));
 
     // 视口投影：当前视图（静止或缩放动画中的虚拟相机）左上角 → 世界像素
@@ -1273,7 +1221,8 @@ export class FogLayer {
     const zoom = view.zoom;
 
     // 路线走廊蒙版：仅在视图 / 连线变化时重画并上传；着色器采样 alpha 后叠噪声扰动边缘
-    const routeOn = this._updateRouteMask(view);
+    const { pts, reveals, overflow } = this._collect(now, view);
+    const routeOn = this._updateRouteMask(view, overflow);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.routeTex);
     gl.uniform1i(u.u_routeMask, 1);
@@ -1321,7 +1270,6 @@ export class FogLayer {
     gl.uniform3fv(u.u_rim, pal.rim);
 
     // 足迹 SDF 与解锁动画
-    const { pts, reveals } = this._collect(now, view);
     this.ptsBuf.fill(0);
     for (let i = 0; i < pts.length; i += 1) {
       const p = pts[i];

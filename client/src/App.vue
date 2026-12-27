@@ -157,8 +157,8 @@ let closeAnswering = false;
 const selectedId = ref(null);
 const theme = ref(localStorage.getItem('shj-theme') === 'dark' ? 'dark' : 'light');
 const mapStyle = ref(localStorage.getItem('shj-map-style') === 'satellite' ? 'satellite' : 'vector');
-const showRoute = ref(localStorage.getItem('shj-route') !== '0');
-const showFog = ref(localStorage.getItem('shj-fog') !== '0'); // 迷雾探索：默认开启，可随时收起
+const showRoute = ref(localStorage.getItem('shj-route') === '1');
+const showFog = ref(localStorage.getItem('shj-fog') === '1');
 const addMode = ref(false);
 const tempPin = ref(null);
 const flyTarget = ref(null);
@@ -281,7 +281,7 @@ const filteredFootprints = computed(() => !hasFilter.value ? footprints.value : 
   return true;
 }));
 
-const routeSelectedCount = computed(() => footprints.value.reduce((n, f) => n + Number(f.inRoute !== false), 0));
+const routeSelectedCount = computed(() => filteredFootprints.value.reduce((n, f) => n + Number(f.inRoute !== false), 0));
 const fogLitCount = computed(() => filteredFootprints.value.reduce(
   (n, f) => n + Number(Number.isFinite(f.lat) && Number.isFinite(f.lng)), 0,
 ));
@@ -1000,6 +1000,12 @@ function toggleMapStyle() {
   mapStyle.value = mapStyle.value === 'satellite' ? 'vector' : 'satellite';
 }
 
+function onEffectError(effect) {
+  if (effect === 'fog') showFog.value = false;
+  else showRoute.value = false;
+  toast('地图效果加载失败，请稍后重试', 'error');
+}
+
 function toggleFog() {
   showFog.value = !showFog.value;
 }
@@ -1205,6 +1211,7 @@ onBeforeUnmount(() => {
       @temp-refine="onTempRefine"
       @temp-close="onTempClose"
       @route-play-change="routePlaying = $event"
+      @effect-error="onEffectError"
     />
 
     <!-- 品牌 -->
@@ -1300,7 +1307,7 @@ onBeforeUnmount(() => {
     </transition>
 
     <!-- 地图工具 -->
-    <div class="map-tools">
+    <div class="map-tools" role="group" aria-label="地图图层">
       <button type="button" class="tool-btn" :class="{ active: mapStyle === 'satellite' }" :title="mapStyle === 'satellite' ? '切回标准地图' : '切换卫星影像'" @click="toggleMapStyle">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 6-3 6 3 6-3v13l-6 3-6-3-6 3Z" /><path d="M9 4v13M15 7v13" /></svg>
         <span>{{ mapStyle === 'satellite' ? '地图' : '卫星' }}</span>
@@ -1316,16 +1323,17 @@ onBeforeUnmount(() => {
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="6" r="2.2" /><path d="M7 16.5c3-1 2.5-5 5-6s3-3.5 5-4.5" stroke-dasharray="2 3.5" /></svg>
           <span>连线</span>
-          <em v-if="user && routeSelectedCount" class="tool-count" title="已加入连线的足迹数">{{ routeSelectedCount }}</em>
+          <em v-if="showRoute && user && routeSelectedCount" class="tool-count" title="当前地图参与连线的足迹数">{{ routeSelectedCount }}</em>
         </button>
         <button
           v-if="showRoute && routeSelectedCount >= 2"
+          :disabled="!mapRef?.routeReady"
           type="button"
           class="tool-cfg route-play"
           :class="{ active: routePlaying }"
           :aria-pressed="routePlaying"
           :title="routePlaying ? '停止播放旅程' : '播放旅程：沿连线依次走过每一站'"
-          aria-label="播放旅程"
+          :aria-label="routePlaying ? '停止播放旅程' : '播放旅程'"
           @click="toggleRoutePlayback"
         >
           <svg v-if="!routePlaying" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
@@ -1333,6 +1341,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
+          v-if="showRoute && user"
           class="tool-cfg"
           title="选择连线足迹与交通方式"
           aria-label="选择连线足迹与交通方式"

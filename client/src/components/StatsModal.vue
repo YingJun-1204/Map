@@ -1,7 +1,8 @@
 <script setup>
 import { computed, defineAsyncComponent, h, ref } from 'vue';
 import { CATEGORIES } from '../utils.js';
-import GlobeBadge from './GlobeBadge.vue';
+
+const GlobeBadge = defineAsyncComponent(() => import('./GlobeBadge.vue'));
 
 const props = defineProps({
   atlas: Object,

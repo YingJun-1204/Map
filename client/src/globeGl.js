@@ -281,7 +281,7 @@ varying float v_ringW;
 
 void main() {
   vec3 b = rotF(a_dir);
-  float appear = clamp((u_time - u_appearAt - a_idx * 45.0) / 460.0, 0.0, 1.0);
+  float appear = clamp((u_time - u_appearAt - min(a_idx, 36.0) * 45.0) / 460.0, 0.0, 1.0);
   appear = 1.0 - pow(1.0 - appear, 3.0);
   float isLast = step(u_pinCount - 1.5, a_idx);
   float ph = fract(u_time * 0.00055 + a_idx * 0.173);
@@ -368,26 +368,6 @@ function makeProgram(gl, vsSrc, fsSrc) {
 }
 
 /**
- * 探测浏览器是否能跑这套 WebGL 渲染器（拿不到 WebGL / 导数扩展 / highp 时返回 false，由调用方降级 2D）。
- */
-export function probeGlobeGL() {
-  try {
-    const c = document.createElement('canvas');
-    c.width = 8;
-    c.height = 8;
-    const gl = c.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true });
-    if (!gl) return false;
-    const hp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
-    if (!hp || hp.precision === 0) return false;
-    const lose = gl.getExtension('WEBGL_lose_context');
-    if (lose) lose.loseContext();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * @param {HTMLCanvasElement} canvas
  * @param {{ land: Uint8Array }} opts  land：160×76 的 0/255 陆地掩码，按纬度从北到南排列
  */
@@ -397,12 +377,15 @@ export function createGlobeGL(canvas, opts) {
 
   let gl = canvas.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true });
   if (!gl) return null;
+  if (!gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision) {
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return null;
+  }
 
   let W = 0;
   let H = 0;
   let lost = false;
   let resources = null;
-  let model = { pins: 0, arcs: 0 };
 
   const init = () => {
     const progSphere = makeProgram(gl, VERT_SPHERE, FRAG_SPHERE);
@@ -526,15 +509,17 @@ export function createGlobeGL(canvas, opts) {
     if (!gl) return;
     try { init(); } catch { resources = null; }
   };
-  canvas.addEventListener('webglcontextlost', onLost, false);
-  canvas.addEventListener('webglcontextrestored', onRestored, false);
 
   try {
     init();
   } catch (err) {
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
     console.warn('[GlobeGL] init failed, fallback to 2D:', err && err.message);
     return null;
   }
+
+  canvas.addEventListener('webglcontextlost', onLost, false);
+  canvas.addEventListener('webglcontextrestored', onRestored, false);
 
   const setCameraUniforms = (prog, u, cam) => {
     gl.useProgram(prog);
@@ -574,7 +559,6 @@ export function createGlobeGL(canvas, opts) {
         pins: (next && next.pins) || [],
         arcs: (next && next.arcs) || [],
       };
-      model = { pins: modelData.pins.length, arcs: modelData.arcs.length };
       if (!lost && resources) buildBuffers();
     },
 
@@ -672,6 +656,7 @@ export function createGlobeGL(canvas, opts) {
       canvas.removeEventListener('webglcontextlost', onLost, false);
       canvas.removeEventListener('webglcontextrestored', onRestored, false);
       resources = null;
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
 }

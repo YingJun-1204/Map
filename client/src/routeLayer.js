@@ -1,9 +1,11 @@
 import L from 'leaflet';
+import { observeMotion } from './motion.js';
 import {
   ROUTE_MODES, haversineKm, normalizeRouteMode, resolveRouteMode, greatCirclePoints, groundCurveScreenPts,
 } from './routes.js';
 
 const DPR_CAP = 1.5;
+const MAX_IDLE_LEGS = 100; // 超过百段时保留完整路线与图标，静止时无需连续重绘。
 const IDLE_INTERVAL = 33; // 空闲时约 30fps，足够柔顺且更省电
 const PLAY_INTERVAL = 16; // 播放旅程时 60fps
 const TAU = Math.PI * 2;
@@ -67,12 +69,10 @@ export class RouteLayer {
     const canvas = L.DomUtil.create('canvas', 'map-route leaflet-zoom-animated');
     canvas.setAttribute('aria-hidden', 'true');
     let pane = map.getPane('routePane');
-    this.ownedPane = false;
     if (!pane) {
       pane = map.createPane('routePane');
       pane.style.zIndex = '400'; // 与旧连线所在 overlayPane 同层：迷雾(350) 之上、标记(600) 之下
       pane.style.pointerEvents = 'none';
-      this.ownedPane = true;
     }
     pane.appendChild(canvas);
     this.pane = pane;
@@ -102,8 +102,23 @@ export class RouteLayer {
     this.viewDirty = true;
     this.zoomTransform = null;
     this.startedAt = performance.now();
-    this.reduceMotion = typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let pausedAt = null;
+    this.unobserve = observeMotion((hidden, reduced) => {
+      this.reduceMotion = reduced;
+      if (hidden) {
+        pausedAt ??= performance.now();
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        return;
+      }
+      if (pausedAt !== null) {
+        const elapsed = performance.now() - pausedAt;
+        this.startedAt += elapsed;
+        if (this.playing) this.playStart += elapsed;
+        pausedAt = null;
+      }
+      this.request(true);
+    });
 
     this.onMove = () => {
       if (this.zoomTransform) return;
@@ -121,7 +136,7 @@ export class RouteLayer {
       this.viewDirty = true;
       this.forceDraw = true;
       this.lastDraw = performance.now();
-      if (this.enabled && this.legs.length && this.ctx) {
+      if (!document.hidden && this.enabled && this.legs.length && this.ctx) {
         this.draw(performance.now());
         this.forceDraw = false;
       }
@@ -270,6 +285,7 @@ export class RouteLayer {
   }
 
   destroy() {
+    this.unobserve();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.enabled = false;
@@ -280,7 +296,8 @@ export class RouteLayer {
     this.map.off('resize', this.onResize);
     this.zoomTransform = null;
     this.canvas.remove();
-    if (this.ownedPane) this.pane.remove();
+    // Leaflet 持有 pane，下一次开启直接复用。
+    this.canvas.width = this.canvas.height = 1;
     this.legs = [];
     this.stops = [];
   }
@@ -447,7 +464,7 @@ export class RouteLayer {
   request(force = false) {
     if (force) this.forceDraw = true;
     if (!this.enabled || !this.legs.length) return;
-    if (this.zoomTransform) return;
+    if (document.hidden || this.zoomTransform) return;
     if (!this.raf) this.raf = requestAnimationFrame(this.tick);
   }
 
@@ -472,21 +489,18 @@ export class RouteLayer {
   tick = (now) => {
     this.raf = 0;
     if (!this.enabled || !this.legs.length) return;
-    if (this.zoomTransform) {
-      this.raf = requestAnimationFrame(this.tick);
-      return;
-    }
+    if (document.hidden || this.zoomTransform) return;
     this.resize();
     this.updatePlayback(now);
     const interval = this.playing ? PLAY_INTERVAL : IDLE_INTERVAL;
-    const still = this.reduceMotion && !this.playing;
-    if (this.forceDraw || this.viewDirty || (!still && now - this.lastDraw >= interval)) {
+    const still = this.reduceMotion || this.legs.length > MAX_IDLE_LEGS;
+    if (this.forceDraw || this.viewDirty || ((this.playing || !still) && now - this.lastDraw >= interval)) {
       this.draw(now);
       this.lastDraw = now;
       this.forceDraw = false;
     }
-    if (still && !this.forceDraw && !this.viewDirty) {
-      // 已按「减少动态效果」偏好画出静态线路，无需继续逐帧运行
+    if (!this.playing && (still || !this.inView)) {
+      // 长路线、视野外路线及减少动态效果模式按需刷新，用户仍可主动播放。
       return;
     }
     this.raf = requestAnimationFrame(this.tick);
@@ -612,7 +626,7 @@ export class RouteLayer {
     const phase = (leg.index * 0.173) % 1;
     let t;
     let fade;
-    if (this.reduceMotion) {
+    if (this.reduceMotion || this.legs.length > MAX_IDLE_LEGS) {
       t = 0.5;
       fade = 0.92;
     } else {
@@ -668,6 +682,7 @@ export class RouteLayer {
     const current = playing ? this.legs[this.playIndex] : null;
     const offscreen = (cp) => cp.bbox.maxX < -20 || cp.bbox.minX > this.w + 20 || cp.bbox.maxY < -20 || cp.bbox.minY > this.h + 20;
 
+    this.inView = false;
     // 1) 先画非当前段，让当前段压在最上层
     for (const leg of this.legs) {
       if (leg === current) continue;
@@ -695,6 +710,7 @@ export class RouteLayer {
       for (const leg of this.legs) {
         for (const cp of leg.copies) {
           if (offscreen(cp)) continue;
+          this.inView = true;
           this.drawIdleVehicles(leg, cp, tSec, pal);
         }
       }

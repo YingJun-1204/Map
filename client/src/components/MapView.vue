@@ -3,8 +3,6 @@ import { bindPhoto, previewUrl, unbindPhoto } from '../photos.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import L from 'leaflet';
 import { MapTiles } from '../mapTiles.js';
-import { FogLayer } from '../fogLayer.js';
-import { RouteLayer } from '../routeLayer.js';
 import 'leaflet.markercluster';
 import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
 
@@ -14,13 +12,13 @@ const props = defineProps({
   mapStyle: { type: String, default: 'vector' },
   theme: { type: String, default: 'light' },
   fog: { type: Boolean, default: false },
-  showRoute: { type: Boolean, default: true },
+  showRoute: { type: Boolean, default: false },
   addMode: { type: Boolean, default: false },
   tempPin: { type: Object, default: null }, // { lng, lat, name, address, city, province, category, source?, scope?, ... }
   flyTarget: { type: Object, default: null }, // { lng, lat, zoom, keepZoom, padLeft, padRight, ts }
 });
 
-const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change']);
+const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change', 'effect-error']);
 
 const MIN_ZOOM = 3;
 const MAX_ZOOM = 18;
@@ -180,10 +178,88 @@ function buildRouteStops() {
   return stops;
 }
 
-function syncRoute() {
-  const stops = buildRouteStops();
-  routeLayer?.setStops(stops);
-  fogLayer?.setRoute(stops, props.showRoute);
+// 按需加载。等待分包时用户可能已经关掉效果、切册或离开页面，挂载前再读当前状态。
+let loadingFog = false;
+let loadingRoute = false;
+const routeReady = ref(false);
+
+function syncCorridor() {
+  fogLayer?.setRoute(routeLayer?.legs ?? null);
+}
+
+function removeFog() {
+  fogLayer?.destroy();
+  fogLayer = null;
+}
+
+async function syncFog() {
+  if (!map || loadingFog) return;
+  if (!props.fog) {
+    fogLayer?.setEnabled(false);
+    return;
+  }
+  if (!fogLayer) {
+    loadingFog = true;
+    try {
+      const { FogLayer } = await import('../fogLayer.js');
+      if (!map || !props.fog) return;
+      fogLayer = new FogLayer(map, {
+        theme: props.theme,
+        onHidden: removeFog,
+        onError: () => emit('effect-error', 'fog'),
+      });
+      syncCorridor();
+    } catch (error) {
+      console.warn('迷雾加载失败', error);
+      if (map && props.fog) emit('effect-error', 'fog');
+      return;
+    } finally {
+      loadingFog = false;
+    }
+  }
+  fogLayer.setPoints(props.footprints);
+  fogLayer.setEnabled(true);
+}
+
+function removeRoute() {
+  routeReady.value = false;
+  routeLayer?.stop();
+  routeLayer?.destroy();
+  routeLayer = null;
+  syncCorridor();
+}
+
+async function syncRoute() {
+  if (!map || loadingRoute) return;
+  if (!props.showRoute) {
+    if (routeLayer) removeRoute();
+    return;
+  }
+  let stops = buildRouteStops();
+  if (!routeLayer) {
+    if (stops.length < 2) return;
+    loadingRoute = true;
+    try {
+      const { RouteLayer } = await import('../routeLayer.js');
+      if (!map || !props.showRoute) return;
+      stops = buildRouteStops();
+      if (stops.length < 2) return;
+      routeLayer = new RouteLayer(map, {
+        theme: props.theme,
+        onPlaybackChange: playing => emit('route-play-change', playing),
+      });
+    } catch (error) {
+      console.warn('连线加载失败', error);
+      if (map && props.showRoute) emit('effect-error', 'route');
+      return;
+    } finally {
+      loadingRoute = false;
+    }
+  }
+  routeLayer.setStops(stops);
+  routeLayer.setEnabled(true);
+  routeReady.value = routeLayer.legs.length > 0;
+  syncCorridor();
 }
 
 /** 播放旅行连线：播放前若整条线路没有完全在视野内，先温和地把镜头带到能看到全程的位置 */
@@ -406,16 +482,8 @@ onMounted(() => {
 
   setTiles(props.mapStyle);
 
-  fogLayer = new FogLayer(map, { theme: props.theme });
-  fogLayer.setPoints(props.footprints);
-  fogLayer.setEnabled(props.fog);
-
-  routeLayer = new RouteLayer(map, {
-    theme: props.theme,
-    onPlaybackChange: (playing) => emit('route-play-change', playing),
-  });
+  syncFog();
   syncRoute();
-  routeLayer.setEnabled(props.showRoute);
 
   clusterGroup = L.markerClusterGroup({
     showCoverageOnHover: false,
@@ -449,10 +517,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(initialFrame);
-  fogLayer?.destroy();
-  fogLayer = null;
-  routeLayer?.destroy();
-  routeLayer = null;
+  removeFog();
+  removeRoute();
   markers.clear();
   markerSig.clear();
   fpById.clear();
@@ -463,26 +529,19 @@ onBeforeUnmount(() => {
 });
 
 watch(() => props.mapStyle, (s) => setTiles(s));
-watch(() => props.fog, (on) => fogLayer?.setEnabled(on));
+watch([() => props.fog, () => props.footprints], syncFog);
+watch([() => props.showRoute, () => props.footprints], syncRoute);
 watch(() => props.theme, (t) => {
   fogLayer?.setTheme(t);
   routeLayer?.setTheme(t);
 });
-watch(() => props.footprints, (list) => {
-  fogLayer?.setPoints(list);
-  syncRoute();
-});
 // 足迹数组每次变化都是新数组（新增/更新/删除/筛选都会替换），不必 deep 遍历；syncMarkers 内部再做增量 diff
 watch([() => props.footprints, () => props.tempPin?.footprintId ?? null], syncMarkers);
-watch(() => props.showRoute, (on) => {
-  routeLayer?.setEnabled(on);
-  syncRoute();
-});
 watch(() => props.selectedId, updateSelection);
 watch(() => props.tempPin, renderTempPin);
 watch(() => props.flyTarget, (t) => flyToTarget(t));
 
-defineExpose({ locateUser, toggleRoutePlayback, stopRoutePlayback });
+defineExpose({ routeReady, locateUser, toggleRoutePlayback, stopRoutePlayback });
 </script>
 
 <template>

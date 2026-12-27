@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './cdp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const shots = path.join(root, 'docs', 'screenshots');
+const shots = process.env.MANJI_SHOTS_DIR || path.join(root, 'docs', 'screenshots');
 fs.mkdirSync(shots, { recursive: true });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'manji-stats-ui-'));
@@ -109,6 +109,22 @@ try {
   }
   await browser.screenshot(path.join(shots, '21-stats-fixed.png'));
 
+  if (await browser.eval("performance.getEntriesByType('resource').some(e => /GlobeBadge-/.test(e.name))")) {
+    throw new Error('统计首页不应加载地球渲染器');
+  }
+  await browser.click('.medal-entry');
+  await browser.waitFor("document.querySelector('.gb-canvas')?.dataset.globeRenderer");
+  await browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await sleep(500);
+  const badge = await browser.eval(`(() => {
+    const c = document.querySelector('.gb-canvas');
+    return { renderer: c.dataset.globeRenderer, width: c.width, height: c.height };
+  })()`);
+  if (!badge.width || !badge.height) throw new Error('徽章未绘制');
+  await browser.screenshot(path.join(shots, 'p1-badge.png'));
+  await browser.click('.stats-card [title="关闭"]');
+  await browser.waitFor("!document.querySelector('.gb-canvas')");
+  console.log('✓ 按需加载足迹徽章并关闭 ' + badge.renderer);
   if (browser.errors.length) throw new Error(`页面控制台错误: ${browser.errors.join('; ')}`);
   console.log('✓ 统计口径通过：到访城市按城市去重；按类型按足迹条数，分类「城市打卡」与城市数不再混淆');
 } finally {

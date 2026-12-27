@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { createGlobeGL, probeGlobeGL } from '../globeGl.js';
+import { observeMotion } from '../motion.js';
+import { createGlobeGL } from '../globeGl.js';
 
 const props = defineProps({
   footprints: { type: Array, default: () => [] },
@@ -121,18 +122,30 @@ function buildModel(fps) {
 let cleanup = null;
 
 onMounted(() => {
-  const canvas = canvasEl.value;
+  let canvas = canvasEl.value;
   const stage = stageEl.value;
   const badge = badgeEl.value;
   const aperture = apertureEl.value;
   if (!canvas || !canvas.getContext) return;
 
   // 优先用 WebGL 片元着色器渲染整颗地球；环境不支持（无 WebGL / 无导数扩展 / 无 highp）时沿用 Canvas 2D 版
-  const glRenderer = probeGlobeGL() ? createGlobeGL(canvas, { land: buildLandMask() }) : null;
+  let glRenderer;
+  try {
+    glRenderer = createGlobeGL(canvas, { land: buildLandMask() });
+  } catch (error) {
+    console.warn('足迹徽章将使用 Canvas 2D', error);
+  }
   const glMode = Boolean(glRenderer);
+  let ctx = null;
+  if (!glMode) {
+    // 着色器编译失败时原画布仍可能绑定着 WebGL，换用干净的 2D 画布。
+    const fallback = canvas.cloneNode(false);
+    canvas.replaceWith(fallback);
+    canvas = fallback;
+    ctx = canvas.getContext('2d');
+    if (!ctx) return;
+  }
   canvas.dataset.globeRenderer = glMode ? 'webgl' : 'canvas2d';
-  const ctx = glMode ? null : canvas.getContext('2d');
-  if (!glMode && !ctx) return;
 
   const dots = glMode
     ? { xs: new Float32Array(0), ys: new Float32Array(0), zs: new Float32Array(0), n: 0 }
@@ -145,7 +158,8 @@ onMounted(() => {
   const BUCKET_COLORS = ['rgba(212,186,138,0.36)', 'rgba(230,205,156,0.70)', 'rgba(246,226,184,0.97)'];
   const TMP = { x: 0, y: 0, z: 0 };
 
-  const state = { auto: true };
+  let reducedMotion = false;
+  let lost = false;
   let yaw = -106 * RAD;
   let pitch = 30 * RAD;
   let viewK = 1.4;
@@ -200,13 +214,6 @@ onMounted(() => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (cw !== W || ch !== H || dpr !== DPR) resize();
   };
-  let ro = null;
-  if (window.ResizeObserver) {
-    ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-  }
-  window.addEventListener('resize', resize);
-  resize();
 
   /* 投影 */
   let cyv = 1; let syv = 0; let cpv = 1; let spv = 0;
@@ -403,7 +410,7 @@ onMounted(() => {
 
     /* 足迹点 */
     for (i = 0; i < pinVectors.length; i += 1) {
-      const ap = clamp((now - levelChangedAt - i * 45) / 460, 0, 1);
+      const ap = clamp((now - levelChangedAt - Math.min(i, 36) * 45) / 460, 0, 1);
       if (ap <= 0) continue;
       const ease = 1 - Math.pow(1 - ap, 3);
       const pv = pinVectors[i];
@@ -487,7 +494,7 @@ onMounted(() => {
     pinVectors = model.pins;
     arcInfos = model.arcs;
     if (glMode) glRenderer.setModel({ pins: model.pins, arcs: model.arcs });
-    levelChangedAt = performance.now() + 120;
+    levelChangedAt = reducedMotion ? -3000 : performance.now() + 120;
     vyaw = 0;
     targetK = model.k;
     if (!animate) viewK = model.k;
@@ -498,6 +505,9 @@ onMounted(() => {
   let raf = 0;
   let lastFrame = 0;
   const frame = (now) => {
+    raf = 0;
+    if (lost || document.hidden) return;
+    if (!dragging && !tween && !reducedMotion && now - lastFrame < 32) return wake();
     const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
     lastFrame = now;
     ensureSize();
@@ -515,11 +525,11 @@ onMounted(() => {
       } else {
         vyaw = 0;
       }
-      if (state.auto && now > autoResumeAt) yaw += 0.045 * dt;
+      if (!reducedMotion && now > autoResumeAt) yaw += 0.045 * dt;
     }
     syncTrig();
-    draw(now);
-    raf = requestAnimationFrame(frame);
+    draw(reducedMotion ? 0 : now);
+    if (!reducedMotion) wake();
   };
 
   /* ---------------- 交互 ---------------- */
@@ -542,10 +552,11 @@ onMounted(() => {
     const dt = Math.max(8, now - lastPT);
     yaw += dx * 0.0052;
     pitch = clamp(pitch + dy * 0.0038, -1.1, 1.3);
-    vyaw = vyaw * 0.12 + (dx * 0.0052) * (16.7 / dt) * 0.88;
+    vyaw = reducedMotion ? 0 : vyaw * 0.12 + (dx * 0.0052) * (16.7 / dt) * 0.88;
     lastPX = e.clientX;
     lastPY = e.clientY;
     lastPT = now;
+    wake();
   };
   const endDrag = () => {
     if (!dragging) return;
@@ -554,7 +565,7 @@ onMounted(() => {
     autoResumeAt = performance.now() + 2200;
   };
   const onStageMove = (e) => {
-    if (dragging || !badge || !aperture) return;
+    if (reducedMotion || dragging || !badge || !aperture) return;
     const rect = stage.getBoundingClientRect();
     const nx = clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
     const ny = clamp(((e.clientY - rect.top) / rect.height) * 2 - 1, -1, 1);
@@ -577,21 +588,55 @@ onMounted(() => {
   stage.addEventListener('pointermove', onStageMove);
   stage.addEventListener('pointerleave', onStageLeave);
 
-  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    state.auto = false;
-  }
-
+  const wake = () => {
+    if (!raf && !document.hidden && !lost) raf = requestAnimationFrame(frame);
+  };
+  const onLost = () => {
+    lost = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const onRestored = () => {
+    lost = false;
+    wake();
+  };
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestored);
+  const unobserve = observeMotion((hidden, reduced) => {
+    reducedMotion = reduced;
+    lastFrame = 0;
+    if (reduced) {
+      vyaw = 0;
+      tween = null;
+      viewK = targetK;
+      levelChangedAt = -3000;
+      onStageLeave();
+    }
+    if (hidden) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    } else wake();
+  });
+  const refreshSize = () => { resize(); wake(); };
+  const ro = new ResizeObserver(refreshSize);
+  ro.observe(canvas);
+  window.addEventListener('resize', refreshSize);
+  resize();
   applyFootprints(props.footprints, false);
-  raf = requestAnimationFrame(frame);
-
-  const stopWatch = watch(() => props.footprints, (fps) => applyFootprints(fps, true));
+  const stopWatch = watch(() => props.footprints, fps => {
+    applyFootprints(fps, !reducedMotion);
+    wake();
+  });
 
   cleanup = () => {
     cancelAnimationFrame(raf);
     stopWatch();
+    unobserve();
+    canvas.removeEventListener('webglcontextlost', onLost);
+    canvas.removeEventListener('webglcontextrestored', onRestored);
     if (glRenderer) glRenderer.destroy();
-    if (ro) ro.disconnect();
-    window.removeEventListener('resize', resize);
+    ro.disconnect();
+    window.removeEventListener('resize', refreshSize);
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerup', endDrag);

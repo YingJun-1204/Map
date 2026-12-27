@@ -1,5 +1,5 @@
 // 迷雾探索界面自动化检查：隔离临时服务 + 无头 Edge
-// 覆盖：默认开启并点亮足迹 → 拖拽平移时画布与视口对齐 → 关闭 / 刷新保持关闭 → 再开 → 深色主题 → 飞行到单条足迹
+// 覆盖：默认关闭 → 开启后点亮足迹 → 拖拽平移时画布与视口对齐 → 关闭 / 刷新保持关闭 → 再开 → 深色主题 → 飞行到单条足迹
 // 运行：node scripts/fog-ui-check.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -57,12 +57,16 @@ try {
   browser = await launchBrowser({ width: 1440, height: 900, port: DEBUG_PORT });
   await browser.navigate(`${BASE}/`);
   await browser.waitFor("document.querySelectorAll('.leaflet-tile').length > 0", 20000);
-  // 未登录：整张地图都在雾里
-  const landingState = await browser.eval("({ legend: document.querySelector('.fog-legend')?.textContent?.replace(/\\s+/g, ' ').trim(), active: document.querySelector('.fog-btn')?.classList.contains('active') })");
-  if (!landingState.active || !landingState.legend?.includes('已点亮 0 处足迹')) {
-    throw new Error(`未登录迷雾状态异常: ${JSON.stringify(landingState)}`);
-  }
-  console.log('✓ 未登录：全图覆盖迷雾，图例显示 0 处足迹');
+  // 全新配置不加载特效分包，不初始化画布。切换后再验证登录与刷新。
+  const cold = await browser.eval(`({
+    effects: document.querySelectorAll('.map-fog,.map-route,.fog-legend,.fog-btn.active,.route-main.active').length,
+    chunks: performance.getEntriesByType('resource').filter(e => /fogLayer-|routeLayer-/.test(e.name)).length
+  })`);
+  if (cold.effects || cold.chunks) throw new Error('首屏提前加载图层 ' + JSON.stringify(cold));
+  await browser.click('.fog-btn');
+  await browser.waitFor("document.querySelector('canvas.map-fog')?.style.visibility === 'visible'");
+  await browser.click('.route-main');
+  console.log('✓ 冷启动默认关闭迷雾和连线，没有特效画布或分包下载');
 
   const login = await browser.eval("fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'demo@example.com',password:'demo1234'})}).then(r=>r.json())");
   if (!login?.user) throw new Error('演示账号登录失败');
@@ -86,7 +90,7 @@ try {
   // 1. 开启态：画布有内容、图例为 11
   const onState = await browser.eval(`(() => {
     const c = document.querySelector('canvas.map-fog');
-    return { vis: c.style.visibility, renderer: c.dataset.fogRenderer, corner: ${readCorner(8, 8)}, legend: document.querySelector('.fog-legend')?.textContent?.replace(/\\s+/g, ' ').trim(), pinned: !!document.querySelector('.fp-pin, .cluster-badge'), line: !!document.querySelector('.journey-line') };
+    return { vis: c.style.visibility, renderer: c.dataset.fogRenderer, corner: ${readCorner(8, 8)}, legend: document.querySelector('.fog-legend')?.textContent?.replace(/\\s+/g, ' ').trim(), pinned: !!document.querySelector('.fp-pin, .cluster-badge'), line: document.querySelector('canvas.map-route')?.style.visibility === 'visible' };
   })()`);
   if (onState.vis !== 'visible' || onState.corner[3] < 200 || !onState.legend?.includes('已点亮 11 处足迹') || !onState.line) {
     throw new Error(`开启态异常: ${JSON.stringify(onState)}`);
@@ -114,19 +118,19 @@ try {
 
   // 3. 关闭 → 隐藏、图例消失、写入 localStorage
   await browser.click('.fog-btn');
-  await browser.waitFor("document.querySelector('canvas.map-fog')?.style.visibility === 'hidden'", 5000);
+  await browser.waitFor("!document.querySelector('canvas.map-fog')", 5000);
   const offState = await browser.eval("({ legend: !!document.querySelector('.fog-legend'), stored: localStorage.getItem('shj-fog'), active: document.querySelector('.fog-btn').classList.contains('active') })");
   if (offState.legend || offState.stored !== '0' || offState.active) throw new Error(`关闭态异常: ${JSON.stringify(offState)}`);
-  await sleep(300);
+  await browser.waitFor("!document.querySelector('.fog-legend')");
   await browser.screenshot(path.join(shots, '23-fog-off.png'));
-  console.log('✓ 关闭迷雾：画布隐藏、图例收起、状态已持久化');
+  console.log('✓ 关闭迷雾：画布释放、图例收起、状态已持久化');
 
   // 4. 刷新后保持关闭 → 再打开恢复
   await browser.reload();
   await browser.waitFor("document.querySelectorAll('.fp-pin, .cluster-badge').length > 0", 15000);
   await sleep(1200);
-  const reloadState = await browser.eval("({ vis: document.querySelector('canvas.map-fog').style.visibility, active: document.querySelector('.fog-btn').classList.contains('active') })");
-  if (reloadState.vis !== 'hidden' || reloadState.active) throw new Error(`刷新后未保持关闭: ${JSON.stringify(reloadState)}`);
+  const reloadState = await browser.eval("({ vis: !!document.querySelector('canvas.map-fog'), active: document.querySelector('.fog-btn').classList.contains('active') })");
+  if (reloadState.vis || reloadState.active) throw new Error(`刷新后未保持关闭: ${JSON.stringify(reloadState)}`);
   await browser.click('.fog-btn');
   await browser.waitFor("document.querySelector('canvas.map-fog')?.style.visibility === 'visible'", 5000);
   await sleep(2600); // 等重新开启后的错峰解锁动画走完，深色截图取稳定态
@@ -149,6 +153,69 @@ try {
   if (!detailState.detail || detailState.vis !== 'visible') throw new Error(`飞行到足迹后异常: ${JSON.stringify(detailState)}`);
   console.log('✓ 飞行到黄山：近距离擦亮区域正常');
 
+  // 构造 64 个中心点和一个偏远点，直接验证第 65 个足迹下方的像素。
+  await browser.click('.route-main');
+  await browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const original = window.fetch;
+    window.fetch = async (url, opts) => {
+      const response = await original(url, opts);
+      if (url !== '/api/footprints' || opts?.method !== 'GET') return response;
+      const data = await response.json();
+      data.footprints = Array.from({length:65}, (_, i) => ({
+        ...data.footprints[0], photos: [], id: 65-i, lat: i === 64 ? 29 : 35.2, lng: i === 64 ? 135 : 105.5,
+      }));
+      return Response.json(data);
+    };
+    window.fogDraws = 0;
+    for (const [proto, key] of [[WebGLRenderingContext.prototype, 'drawArrays'], [CanvasRenderingContext2D.prototype, 'clearRect']]) {
+      const fn = proto[key];
+      proto[key] = function(...args) {
+        if (this.canvas.classList.contains('map-fog')) window.fogDraws++;
+        return fn.apply(this, args);
+      };
+    }
+  ` });
+  await browser.reload();
+  await browser.waitFor("document.querySelector('.fog-legend b')?.textContent === '65' && document.querySelector('.fp-marker') && window.fogDraws");
+  await sleep(500);
+  const point = await browser.eval(`(() => {
+    const pin = document.querySelector('.fp-marker').getBoundingClientRect();
+    const c = document.querySelector('.map-fog'), box = c.getBoundingClientRect();
+    const x = (pin.x + 24 - box.x) * c.width / box.width;
+    const y = (pin.y + 54 - box.y) * c.height / box.height;
+    return {x:Math.round(x), y:Math.round(c.dataset.fogRenderer === 'webgl' ? c.height - y : y),
+      width:c.width, height:c.height, renders:window.fogDraws};
+  })()`);
+  const pixel = await browser.eval(readCorner(point.x, point.y));
+  if (point.x <= 0 || point.y <= 0 || point.x >= point.width || point.y >= point.height || pixel[3] > 100) {
+    throw new Error('第 65 个点未点亮 ' + JSON.stringify({point, pixel}));
+  }
+  await sleep(400);
+  if (await browser.eval('window.fogDraws') !== point.renders) throw new Error('减少动态效果后仍在重绘');
+  console.log('✓ ' + onState.renderer + ' 第 65 个点已点亮，减少动态效果后停止连续绘制');
+  await browser.click('.route-main');
+  await browser.waitFor("document.querySelector('.route-play:not(:disabled)')");
+  await browser.setViewport(320, 720, true);
+  await browser.waitFor("document.querySelector('.map-tools').getBoundingClientRect().right <= innerWidth");
+  console.log('✓ 320px 窄屏显示完整工具栏');
+
+  // 模拟驱动不支持 WebGL，检验静态降级与开关回收。
+  await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+      return type.includes('webgl') ? null : get.call(this, type, ...args);
+    };
+  ` });
+  await browser.reload();
+  await browser.waitFor("document.querySelector('.map-fog')?.dataset.fogRenderer === '2d' && window.fogDraws");
+  await browser.click('.fog-btn');
+  await browser.waitFor("!document.querySelector('.map-fog')");
+  await browser.click('[title="旅行统计"]');
+  await browser.waitFor("document.querySelector('.medal-entry')");
+  await browser.click('.medal-entry');
+  await browser.waitFor("document.querySelector('.gb-canvas')?.dataset.globeRenderer === 'canvas2d'");
+  console.log('✓ WebGL 不可用时迷雾与足迹徽章使用 Canvas 2D');
   if (browser.errors.length) throw new Error(`页面控制台错误: ${browser.errors.join('; ')}`);
   console.log('✓ 迷雾探索全流程通过');
 } finally {
