@@ -65,7 +65,7 @@ export const demoFootprints = places.map(({ photo, ...place }, index) => ({
   photos: photo ? [{
     id: index + 1,
     name: `${photo}.jpg`,
-    url: `/api/demo/photos/${photo}.jpg`,
-    thumbUrl: `/api/demo/photos/thumbs/${photo}.jpg`,
+    url: `/api/demo/photos/${photo}.jpg?v=2`,
+    thumbUrl: `/api/demo/photos/thumbs/${photo}.jpg?v=2`,
   }] : [],
 }));

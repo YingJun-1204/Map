@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import SearchBar from './components/SearchBar.vue';
 import { setPhotoOwner, forgetPhotos } from './photos.js';
+import { atlasStore } from './atlasStore.js';
 import { api } from './api.js';
 import { applyRouteSelection, newestFirst, upsertSorted } from './footprints.js';
 import { createDemoBooks, saveDemoFootprint, releaseDemoPhotos } from './demo.js';
@@ -54,6 +55,12 @@ const reload = () => window.location.reload();
 
 const webBookState = shallowRef(null);
 let demoBooks;
+let demoMarks = new Map();
+const atlasBookId = computed(() => desktop ? user.value?.id : webBookState.value?.current.id);
+const atlas = computed(() => {
+  const bookId = atlasBookId.value;
+  return bookId ? atlasStore(bookId, isDemo.value ? demoMarks : null) : null;
+});
 const bookPhotos = computed(() => footprints.value.reduce((n, fp) => n + fp.photos.length, 0));
 
 function useWebBook(state) {
@@ -87,6 +94,7 @@ async function manageBook(action, payload) {
       ? demoBooks.change(action, payload, footprints.value)
       : await operations[action]();
     if (epoch !== sessionEpoch) return;
+    if (isDemo.value && action === 'remove') demoMarks.delete(id);
     useWebBook(result.bookState);
     if (action !== 'rename') {
       resetBookView();
@@ -190,6 +198,7 @@ watch(() => user.value?.id, (id) => {
   setPhotoOwner(owner, expireSession);
   if (id == null) {
     if (!desktop) useWebBook(null);
+    demoMarks = new Map();
     demoBooks?.dispose();
     demoBooks = null;
     ui.lightbox = null;
@@ -1450,7 +1459,7 @@ onBeforeUnmount(() => {
       @save="saveRouteSelection"
     />
 
-    <StatsModal v-if="ui.stats" :footprints="footprints" @close="ui.stats = false" />
+    <StatsModal v-if="ui.stats" :key="atlasBookId" :atlas="atlas" :footprints="footprints" @close="ui.stats = false" />
 
     <AuthModal
       v-if="!desktop && ui.auth"

@@ -1,3 +1,4 @@
+import { registerAtlas } from './atlas.js';
 import { openWebBooks } from './web-books.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,6 +69,7 @@ if (local) {
   app.patch('/api/local/books/:id', local.rename);
   app.delete('/api/local/books/:id', (req, res, next) => local.remove(req, res).catch(next));
 } else app.use(web);
+registerAtlas(app, db, local, requireBook);
 
 const CATEGORIES = ['城市', '自然', '人文', '美食', '住宿', '其他'];
 const ROUTE_MODES = ['auto', 'plane', 'train', 'drive', 'ferry'];

@@ -2,11 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
   ATLAS_MAP, LEVELS, BADGES, REGION_ORDER, REGION_TOTAL, SAMPLE_STATE, TINY_IDS,
-  ATLAS_STORAGE_KEY, LEGACY_STORAGE_KEY, computeAtlas, atlasFromFootprints, sanitizeState, labelColor, isOuterLabel,
+  computeAtlas, atlasFromFootprints, sanitizeState, labelColor, isOuterLabel,
 } from '../travelAtlas.js';
 import { renderAtlasReport } from '../travelAtlasReport.js';
 
 const props = defineProps({
+  store: { type: Object, required: true },
   footprints: { type: Array, default: () => [] },
 });
 
@@ -22,7 +23,7 @@ const tinyHits = TINY_IDS.map((id) => {
 const quickProvinces = TINY_IDS.map((id) => provinceMap.get(id));
 const C_RING = 2 * Math.PI * 35;
 
-/* ===================== 状态：本地持久化 + 足迹导入 ===================== */
+/* ===================== 状态：按册持久化 + 足迹导入 ===================== */
 const state = ref({});
 const brush = ref(3);
 const flashId = ref('');
@@ -31,23 +32,23 @@ const toastMsg = ref('');
 let toastTimer = 0;
 let flashTimer = 0;
 
-function readStored() {
-  try {
-    // 优先读取新键；旧版键名仅作一次性迁移来源
-    const raw = localStorage.getItem(ATLAS_STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (raw == null) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return sanitizeState(parsed);
-  } catch {
-    return null;
-  }
-}
+const loading = ref(true);
+const loadError = ref('');
+const saveError = ref('');
+const saving = ref(false);
+let editNumber = 0;
 
-function persist() {
+async function persist() {
+  const seq = ++editNumber;
+  saving.value = true;
+  saveError.value = '';
   try {
-    localStorage.setItem(ATLAS_STORAGE_KEY, JSON.stringify(state.value));
-  } catch { /* 隐私模式等场景下忽略存储失败 */ }
+    await props.store.save(state.value);
+  } catch (e) {
+    if (seq === editNumber) saveError.value = e.message || '保存失败';
+  } finally {
+    if (seq === editNumber) saving.value = false;
+  }
 }
 
 const footprintImport = computed(() => atlasFromFootprints(props.footprints));
@@ -58,26 +59,24 @@ function showToast(msg) {
   toastTimer = setTimeout(() => { toastMsg.value = ''; }, 1900);
 }
 
-// 首次挂载：优先恢复用户上次的标记；没有记录则尝试按漫迹足迹点亮；再没有就给一份示例
-(function initState() {
-  const stored = readStored();
-  if (stored) {
-    state.value = stored;
-    persist();
-    return;
+// 不读取旧版的全局缓存，无法确定那些标记属于谁、属于哪本册子。
+async function loadBook() {
+  loading.value = true;
+  loadError.value = saveError.value = '';
+  try {
+    const stored = await props.store.load();
+    const imp = footprintImport.value;
+    state.value = stored === null ? { ...imp.state } : sanitizeState(stored);
+    syncNote.value = stored !== null ? '仅显示当前足迹册的标记' : imp.provinces.length
+      ? '已按本册足迹点亮 ' + imp.provinces.length + ' 个省区，可点击调整'
+      : '本册暂无可点亮的省区。可手动标记或加载示例。';
+  } catch (err) {
+    loadError.value = err.message || '图志载入失败';
+  } finally {
+    loading.value = false;
   }
-  const imp = footprintImport.value;
-  if (imp.provinces.length) {
-    state.value = { ...imp.state };
-    persist();
-    syncNote.value = `已根据你的足迹点亮 ${imp.provinces.length} 个省区（默认「游玩」，可点击调整）`;
-  } else {
-    state.value = { ...SAMPLE_STATE };
-    syncNote.value = '还没有足迹记录，先放一份示例足迹供试玩';
-  }
-})();
-
-// 足迹异步加载完成（props 从空变有）时，如果本地还没存过记录，不覆盖当前展示，只提示可同步
+}
+loadBook();
 
 /* ===================== 统计 ===================== */
 const stats = computed(() => computeAtlas(state.value));
@@ -305,7 +304,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="tz">
+  <div v-if="loading || loadError" class="atlas-loading" role="status">
+    {{ loadError || '正在打开本册图志…' }}
+    <button v-if="loadError" type="button" class="tz-btn" @click="loadBook">重试</button>
+  </div>
+  <div v-else class="tz">
     <!-- 左：等级笔刷与快捷操作 -->
     <aside class="tz-panel tz-left">
       <p class="tz-lead">给去过的每个地方盖一个章：<b>路过、出差、游玩、短居、居住</b>各算不同分值。点亮版图，看看你的行迹图志写到了哪里。</p>
@@ -354,7 +357,12 @@ onBeforeUnmount(() => {
           <button type="button" class="tz-btn" @click="loadSample">示例足迹</button>
           <button type="button" class="tz-btn" @click="clearAll">清空</button>
         </div>
-        <p v-if="syncNote" class="tz-note">{{ syncNote }}</p>
+        <p v-if="saveError" class="tz-note" role="alert">未保存 · {{ saveError }}
+          <button type="button" class="tz-btn" @click="loadBook">重新载入</button>
+          <button type="button" class="tz-btn" @click="persist">重试保存</button>
+        </p>
+        <p v-else-if="saving" class="tz-note" role="status">正在保存…</p>
+        <p v-else-if="syncNote" class="tz-note">{{ syncNote }}</p>
       </div>
     </aside>
 

@@ -84,6 +84,10 @@ function fpForm(fields, { photos = [], thumbs = [], removeIds } = {}) {
 }
 const baseFields = { title: '接口测试足迹', visitDate: '2026-05-01', lat: 30.2589, lng: 120.1497, category: '自然', address: '测试地址', city: '杭州市', province: '浙江省', notes: '自动化测试数据' };
 
+const atlas = book => call('/api/atlas', { book });
+const mark = (book, marks, revision = 0) => call('/api/atlas', { book, method: 'PUT', json: { marks, revision } });
+check('图志需要登录', (await atlas(1)).status === 401 && (await mark(1, {})).status === 401);
+
 // 1. 基础与静态缓存头
 const health = await fetch(`${BASE}/api/health`).then((r) => r.json());
 check('健康检查', health.ok === true);
@@ -272,6 +276,11 @@ check('批量保存包含不存在的足迹返回 400', badRouteIds.status === 4
 
 // 同一账号的册子按请求头隔离，配额仍按整个账号计量。
 const bookA = (await call('/api/footprints')).data.bookState.current;
+check('图志首次打开没有预置标记', (await atlas(bookA.id)).data.marks === null);
+check('图志不接受缺失册号、错误省份或等级', (await mark(undefined, {})).status === 409 &&
+  (await mark(bookA.id, { 999999: 3 })).status === 400 && (await mark(bookA.id, { 110000: 6 })).status === 400);
+check('图志保存并拒绝过期写入', (await mark(bookA.id, { 110000: 4 })).data.revision === 1 &&
+  (await mark(bookA.id, {})).status === 409);
 const createBook = name => call('/api/books', { method: 'POST', json: { name }, book: bookA.id });
 check('默认足迹册与最后一本删除保护', bookA.name === '我的足迹' &&
   (await call('/api/books/' + bookA.id, { method: 'DELETE', json: { name: bookA.name, footprints: 2, photos: 2 }, book: bookA.id })).status === 409);
@@ -287,6 +296,10 @@ const bookB = nextBook.data.bookState.current;
 check('新册空白且成为默认册', nextBook.status === 201 && nextBook.data.footprints.length === 0 &&
   (await call('/api/footprints')).data.bookState.current.id === bookB.id);
 check('拒绝同账号重名', (await createBook(' 旅行 ')).status === 409);
+check('改名后保留图志，新册独立', (await atlas(bookA.id)).data.marks?.['110000'] === 4 &&
+  (await atlas(bookB.id)).data.marks === null && (await mark(bookB.id, { 310000: 1 })).status === 200);
+check('图志手动清空后不自动点亮', (await mark(bookB.id, {}, 1)).data.revision === 2 &&
+  JSON.stringify((await atlas(bookB.id)).data.marks) === '{}');
 const change = await call('/api/books/' + bookB.id, { method: 'PATCH', book: bookB.id, json: { name: '短途' } });
 check('重命名仅影响所选册', change.data.bookState.current.name === '短途' && change.data.bookState.books[0].name === '我走过的路');
 check('其他标签页仍读取原册', (await call('/api/footprints', { book: bookA.id })).data.footprints.length === 2);
@@ -309,6 +322,8 @@ check('删除时复核册名、足迹和照片数量', (await removeBook({ name:
   (await removeBook({ footprints: 0 })).status === 409 && (await removeBook({ photos: 0 })).status === 409);
 cookie = userBCookie;
 const other = (await call('/api/footprints')).data.bookState.current;
+check('不能读写其他账号图志', (await atlas(bookA.id)).status === 404 &&
+  (await mark(bookA.id, {}, 1)).status === 404);
 check('不同账号各自拥有默认册，不能读取他人的册', other.id !== bookA.id && other.name === bookA.name &&
   (await call('/api/footprints', { book: bookA.id })).status === 404);
 check('不同账号不能切换、修改、删除他人的册', (await switchTo(other.id, bookB.id)).status === 404 &&
@@ -318,6 +333,8 @@ cookie = userACookie1;
 const deletedBook = await removeBook();
 check('删除后仅保留原册并释放容量', deletedBook.data.bookState.books.length === 1 &&
   deletedBook.data.footprints.length === 2 && (await call('/api/account/storage')).data.photoCount === 2);
+check('已删除册不可读写图志', (await atlas(bookB.id)).status === 404 &&
+  (await mark(bookB.id, {})).status === 404);
 check('过期页面不可写入已删除册', (await call('/api/footprints', { method: 'POST', book: bookB.id, body: fpForm(baseFields) })).status === 404);
 check('管理足迹册不改变用户 ID、邮箱或账号信息', JSON.stringify(previousUser) === JSON.stringify((await call('/api/auth/me')).data.user));
 const removedBookUrls = [image.url, image.thumbUrl];

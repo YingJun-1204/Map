@@ -1,6 +1,6 @@
 import { todayStr, wgs84ToGcj02 } from './utils.js';
 
-/** 1.5 km 内的照片自动归并成同一个候选足迹 */
+/** 一次到访的最大照片间距 */
 export const CLUSTER_RADIUS_M = 1500;
 /** 与后端 MAX_PHOTO_TOTAL 保持一致：一条足迹最多保存 10 张照片 */
 export const MAX_CLUSTER_PHOTOS = 10;
@@ -79,7 +79,7 @@ export function isSupportedImage(file) {
  * 不抛异常：无法解析时返回 { error }；没有 GPS 的照片照常返回，hasGps=false。
  * 注意：previewUrl 由调用方在重置/关闭时统一 revoke。
  */
-export async function parsePhoto(file) {
+export async function parsePhoto(file, preview = true) {
   const base = {
     id: ++photoSeq,
     file,
@@ -93,7 +93,7 @@ export async function parsePhoto(file) {
   }
   // 有些系统对 HEIC 不给 MIME，图片预览/压缩前仍先给一个 blob 地址用于缩略图
   const blobLike = file instanceof Blob ? file : null;
-  base.previewUrl = blobLike ? URL.createObjectURL(blobLike) : null;
+  base.previewUrl = preview && blobLike ? URL.createObjectURL(blobLike) : null;
 
   let data = null;
   try {
@@ -145,16 +145,13 @@ export function haversineMeters(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function buildCluster(members) {
+export function buildCluster(members) {
   const n = members.length;
-  let lat = 0;
-  let lng = 0;
-  for (const p of members) {
-    lat += p.lat;
-    lng += p.lng;
-  }
-  lat /= n;
-  lng /= n;
+  const lat = members.reduce((sum, p) => sum + p.lat, 0) / n;
+  // 以第一张为基准展开经度，避免跨日期变更线时中心点落到地球另一端。
+  const origin = members[0].lng;
+  let lng = origin + members.reduce((sum, p) => sum + ((p.lng - origin + 540) % 360 - 180), 0) / n;
+  lng = (lng + 540) % 360 - 180;
 
   const photos = [...members].sort((a, b) => {
     const ta = a.time ?? Number.POSITIVE_INFINITY;
@@ -186,7 +183,8 @@ function buildCluster(members) {
 
   // 组内最远两点距离，用于在卡片上提示「这组足迹跨了多远」
   let spanMeters = 0;
-  for (let i = 0; i < n; i++) {
+  // 大相册仅统计首张到其他照片的最远距离。
+  for (let i = 0; i < (n > 64 ? 1 : n); i++) {
     for (let j = i + 1; j < n; j++) {
       const d = haversineMeters(photos[i].lat, photos[i].lng, photos[j].lat, photos[j].lng);
       if (d > spanMeters) spanMeters = d;
@@ -194,7 +192,7 @@ function buildCluster(members) {
   }
 
   return {
-    id: `c-${photoSeq}-${Math.round(lat * 1e5)}-${Math.round(lng * 1e5)}-${n}`,
+    id: 'c-' + photos[0].id,
     lat,
     lng,
     photos,
@@ -207,35 +205,74 @@ function buildCluster(members) {
   };
 }
 
-/**
- * 按距离做连通分量聚类（单链接）：与某张照片相距 ≤ radius 的照片归入同一候选足迹。
- * 输入仅包含带 GPS 的照片；返回按到访日期倒序排列的候选足迹（尚未附加可编辑字段）。
- */
+// 一次到访限同一拍摄日、首尾不超过六小时。无时间的照片另分组，允许预览时手动合并。
+const VISIT_MS = 6 * 3600 * 1000;
+const distance = (a, b) => haversineMeters(a.lat, a.lng, b.lat, b.lng);
+function fits(group, p, radius) {
+  if (Number.isFinite(p.time) && p.time - group.first.time > VISIT_MS) return false;
+  const d = distance(group.first, p);
+  if (d > radius) return false;
+  // 三角不等式足以判断时跳过逐对比较。边缘点仍需满足与组内每张照片相距不超过半径。
+  if (d + group.reach > radius && !group.photos.every(q => distance(q, p) <= radius)) return false;
+  group.reach = Math.max(group.reach, d);
+  return true;
+}
+
+// 在球面三维坐标中按半径分格，跨经度 180° 和高纬度也能找到相邻格。
+function cell(p, radius) {
+  const lat = p.lat * Math.PI / 180, lng = p.lng * Math.PI / 180;
+  const r = 6371000 / radius;
+  const xy = r * Math.cos(lat);
+  return [xy * Math.cos(lng), xy * Math.sin(lng), r * Math.sin(lat)].map(Math.floor);
+}
+
 export function clusterPhotos(gpsPhotos, radius = CLUSTER_RADIUS_M) {
-  const list = (gpsPhotos || []).filter((p) => p && p.hasGps && Number.isFinite(p.lat) && Number.isFinite(p.lng));
-  const n = list.length;
-  const visited = new Uint8Array(n);
-  const clusters = [];
-  for (let i = 0; i < n; i++) {
-    if (visited[i]) continue;
-    visited[i] = 1;
-    const stack = [i];
-    const members = [];
-    while (stack.length) {
-      const cur = stack.pop();
-      members.push(list[cur]);
-      for (let j = 0; j < n; j++) {
-        if (visited[j]) continue;
-        if (haversineMeters(list[cur].lat, list[cur].lng, list[j].lat, list[j].lng) <= radius) {
-          visited[j] = 1;
-          stack.push(j);
+  if (!Number.isFinite(radius) || radius <= 0) throw new RangeError('照片分组半径必须大于零');
+  const list = (gpsPhotos || []).filter(p => p?.hasGps && Number.isFinite(p.lat) && Number.isFinite(p.lng));
+  list.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.id - b.id);
+  const groups = [];
+  const grid = new Map();
+  for (const p of list) {
+    const day = Number.isFinite(p.time) ? (p.dateStr || dateStrOf(new Date(p.time))) : '?';
+    const [x, y, z] = cell(p, radius);
+    const key = (i,j,k) => [day,i,j,k].join('/');
+    let found;
+    for (let i=x-1; !found && i<=x+1; i++) {
+      for (let j=y-1; !found && j<=y+1; j++) {
+        for (let k=z-1; !found && k<=z+1; k++) {
+          found = grid.get(key(i,j,k))?.find(group => fits(group, p, radius));
         }
       }
     }
-    clusters.push(buildCluster(members));
+    if (!found) {
+      found = { first: p, photos: [], reach: 0 };
+      groups.push(found);
+      const bucket = key(x,y,z);
+      if (!grid.has(bucket)) grid.set(bucket, []);
+      grid.get(bucket).push(found);
+    }
+    found.photos.push(p);
   }
-  clusters.sort((a, b) => (a.dateStr < b.dateStr ? 1 : a.dateStr > b.dateStr ? -1 : b.count - a.count));
-  return clusters;
+  return groups.map(group => buildCluster(group.photos))
+    .sort((a, b) => b.dateStr.localeCompare(a.dateStr) || b.count - a.count);
+}
+
+// Worker 只传回文件索引与元数据，预览 URL 统一由弹窗创建和释放。
+export async function analyzeAlbum(files, progress) {
+  const parsed = new Array(files.length);
+  let cursor = 0, done = 0;
+  async function parseNext() {
+    while (cursor < files.length) {
+      const index = cursor++;
+      const p = await parsePhoto(files[index], false);
+      delete p.file;
+      parsed[index] = p;
+      if (++done % 8 === 0 || done === files.length) progress(done);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, files.length) }, parseNext));
+  const groups = clusterPhotos(parsed).map(({ photos, ...c }) => ({ ...c, ids: photos.map(p => p.id) }));
+  return { parsed, groups };
 }
 
 /**

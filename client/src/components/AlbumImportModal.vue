@@ -6,10 +6,10 @@ import { MapTiles } from '../mapTiles.js';
 import { CATEGORIES, categoryMeta, compressImage, escapeHtml, todayStr } from '../utils.js';
 import {
   MAX_CLUSTER_PHOTOS,
-  clusterPhotos,
+  analyzeAlbum,
+  buildCluster,
   draftFromReverse,
   loadSampleFiles,
-  parsePhoto,
   suggestClusterForPhoto,
 } from '../exifImport.js';
 
@@ -35,6 +35,8 @@ const pending = ref([]); // 没有 GPS 的照片
 const parseWarnings = ref([]);
 const activeKey = ref(null);
 
+const recognize = ref(false);
+const mergeSource = ref(null);
 const analyzing = ref(false);
 const analyzingTotal = ref(0);
 const analyzingDone = ref(0);
@@ -70,8 +72,7 @@ const includedForMap = computed(() => clusters.value.filter((c) => c.include));
 const activePhotoCount = computed(() =>
   remainingClusters.value.reduce((n, c) => n + clusterPhotoList(c).length, 0));
 const skippedPhotoCount = computed(() => {
-  if (savedClusters.value.length) return 0; // 分批保存时，已保存的照片不算「跳过」
-  return Math.max(0, photos.value.length - activePhotoCount.value);
+  return Math.max(0, photos.value.length - savedPhotoTotal - activePhotoCount.value);
 });
 const progressPct = computed(() => {
   if (!importing.value || !importTotal.value) return 0;
@@ -79,7 +80,7 @@ const progressPct = computed(() => {
   return Math.min(98, Math.max(4, Math.round(p * 100)));
 });
 const canPrimary = computed(() =>
-  !importing.value && (remainingClusters.value.length > 0 || savedClusters.value.length > 0));
+  !importing.value && !remainingClusters.value.some(invalidCount) && (remainingClusters.value.length > 0 || savedClusters.value.length > 0));
 const primaryText = computed(() => {
   if (importing.value) {
     const now = Math.min(importTotal.value, importDone.value + 1);
@@ -135,16 +136,68 @@ function placeLine(c) {
   return `${Number(c.lat).toFixed(4)}, ${Number(c.lng).toFixed(4)}`;
 }
 
+const assignedByCluster = computed(() => {
+  const groups = new Map();
+  for (const p of pending.value) {
+    if (!p.assignTo) continue;
+    if (!groups.has(p.assignTo)) groups.set(p.assignTo, []);
+    groups.get(p.assignTo).push(p);
+  }
+  return groups;
+});
+
 function assignedPending(c) {
-  return pending.value.filter((p) => p.assignTo === c.id);
+  return assignedByCluster.value.get(c.id) || [];
+}
+
+function allPhotos(c) {
+  return [...c.photos, ...assignedPending(c)];
 }
 
 function clusterPhotoList(c) {
-  return [...c.photos, ...assignedPending(c)].slice(0, MAX_CLUSTER_PHOTOS);
+  return allPhotos(c).filter(p => !p.skip);
 }
 
-function extraCount(c) {
-  return Math.max(0, c.photos.length + assignedPending(c).length - MAX_CLUSTER_PHOTOS);
+function invalidCount(c) {
+  const count = clusterPhotoList(c).length;
+  return count === 0 || count > MAX_CLUSTER_PHOTOS;
+}
+
+let splitId = 0;
+function rearranged() {
+  clusters.value.forEach((c,i) => { c.index = i + 1; });
+  for (const p of pending.value) p.suggestionId = suggestClusterForPhoto(p, remainingClusters.value);
+  errorText.value = '';
+}
+
+function splitPhotos(c) {
+  const moved = c.photos.filter(p => p.skip);
+  if (!moved.length || moved.length === c.photos.length) return;
+  const retained = buildCluster(c.photos.filter(p => !p.skip));
+  moved.forEach(p => { p.skip = false; });
+  const separate = buildCluster(moved);
+  // 保留用户对原足迹的修改，新组按自己的时间和位置重新识别。
+  const sameDate = c.visitDate === c.dateStr;
+  Object.assign(c, retained, { id: c.id, visitDate: sameDate ? retained.dateStr : c.visitDate });
+  const at = clusters.value.indexOf(c) + 1;
+  clusters.value.splice(at, 0, editableCluster({ ...separate, id: 'split-' + ++splitId }, at));
+  rearranged();
+  const added = clusters.value[at];
+  void resolvePlace(added);
+  selectCluster(added, { pan: true });
+}
+
+function mergeInto(c, targetId) {
+  const target = remainingClusters.value.find(item => item.id === targetId);
+  if (!target || c === target || c.savedId != null) return;
+  // 合并使用目标的日期、名称与位置，所有图片仍可逐张取舍。
+  target.photos = [...target.photos, ...c.photos];
+  const combined = buildCluster(target.photos);
+  for (const key of ['count', 'spanMeters', 'timeStart', 'timeEnd']) target[key] = combined[key];
+  for (const p of assignedPending(c)) p.assignTo = target.id;
+  clusters.value = clusters.value.filter(item => item !== c);
+  rearranged();
+  selectCluster(target, { pan: true, scroll: true });
 }
 
 function clusterLabel(id) {
@@ -158,9 +211,8 @@ function suggestionTarget(p) {
 }
 
 function countText(c) {
-  const total = Math.min(MAX_CLUSTER_PHOTOS, c.count + assignedPending(c).length);
-  const parts = [`${total} 张照片`];
-  if (extraCount(c) > 0) parts.push(`导入 ${MAX_CLUSTER_PHOTOS} 张`);
+  const total = clusterPhotoList(c).length;
+  const parts = [`已选 ${total} / ${allPhotos(c).length} 张`];
   if (c.count > 1 && c.spanMeters > 0) parts.push(`组内相距 ${formatSpan(c.spanMeters)}`);
   return parts.join(' · ');
 }
@@ -329,6 +381,8 @@ function onDrop(e) {
 }
 
 function resetParsed() {
+  cancelParse?.();
+  mergeSource.value = null;
   parseRun += 1;
   teardownMap();
   cleanupUrls();
@@ -398,33 +452,67 @@ async function useSamples() {
   }
 }
 
-async function ingestFiles(files, run) {
-  const parsed = new Array(files.length);
-  let cursor = 0;
-  async function worker() {
-    while (cursor < files.length) {
-      const idx = cursor++;
-      let item;
-      const file = files[idx];
-      try {
-        item = await parsePhoto(file);
-      } catch (err) {
-        item = {
-          id: `bad-${idx}`, file, name: file?.name || '照片', size: file?.size || 0,
-          previewUrl: null, error: err?.message || '照片解析失败',
+function editableCluster(c, idx) {
+  return {
+    ...c,
+    index: idx + 1,
+    title: '',
+    address: '',
+    city: '',
+    province: '',
+    category: '城市',
+    visitDate: c.dateStr,
+    include: true,
+    reverseState: props.reverseEnabled && recognize.value ? 'loading' : 'off',
+    placeNote: '',
+    titleTouched: false,
+    addressTouched: false,
+    categoryTouched: false,
+    titleError: false,
+    savedId: null,
+  };
+}
+
+let cancelParse;
+async function readAlbum(files, run) {
+  const progress = done => { if (!disposed && run === parseRun) analyzingDone.value = done; };
+  if (window.Worker) {
+    let worker;
+    try {
+      worker = new Worker(new URL('../album.worker.js', import.meta.url), { type: 'module' });
+      return await new Promise((resolve, reject) => {
+        cancelParse = () => resolve(null);
+        worker.onmessage = ({ data }) => {
+          if (data.done) progress(data.done);
+          else if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
         };
-      }
-      if (disposed || run !== parseRun) {
-        if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
-        return;
-      }
-      trackUrl(item?.previewUrl);
-      parsed[idx] = item;
-      analyzingDone.value += 1;
+        worker.onerror = e => { e.preventDefault(); reject(new Error('无法启动照片解析线程')); };
+        worker.postMessage(files);
+      });
+    } catch {
+      if (disposed || run !== parseRun) return null;
+      // 部分老版本浏览器无法启动模块 Worker，继续使用相同算法。
+    } finally {
+      worker?.terminate();
+      cancelParse = null;
     }
   }
-  await Promise.all(Array.from({ length: Math.min(3, Math.max(1, files.length)) }, () => worker()));
-  if (disposed || run !== parseRun) return;
+  return analyzeAlbum(files, progress);
+}
+
+async function ingestFiles(files, run) {
+  const result = await readAlbum(files, run);
+  if (!result || disposed || run !== parseRun) return;
+  const { parsed, groups } = result;
+  const byId = new Map();
+  parsed.forEach((p, i) => {
+    if (p.error) return;
+    p.file = files[i];
+    p.previewUrl = URL.createObjectURL(p.file);
+    trackUrl(p.previewUrl);
+    byId.set(p.id, p);
+  });
 
   const valid = parsed.filter((p) => p && !p.error);
   const bad = parsed.filter((p) => p && p.error);
@@ -439,25 +527,8 @@ async function ingestFiles(files, run) {
   photos.value = valid;
   parseWarnings.value = bad.length ? [`${bad.length} 个文件不是支持的图片格式，已忽略`] : [];
 
-  const gpsPhotos = valid.filter((p) => p.hasGps);
-  const editable = clusterPhotos(gpsPhotos).map((c, idx) => ({
-    ...c,
-    index: idx + 1,
-    title: '',
-    address: '',
-    city: '',
-    province: '',
-    category: '城市',
-    visitDate: c.dateStr,
-    include: true,
-    reverseState: props.reverseEnabled ? 'loading' : 'off',
-    placeNote: '',
-    titleTouched: false,
-    addressTouched: false,
-    categoryTouched: false,
-    titleError: false,
-    savedId: null,
-  }));
+  const editable = groups.map(({ ids, ...group }, idx) =>
+    editableCluster({ ...group, photos: ids.map(id => byId.get(id)) }, idx));
   clusters.value = editable;
   pending.value = valid
     .filter((p) => !p.hasGps)
@@ -478,11 +549,23 @@ async function ingestFiles(files, run) {
   await nextTick();
   initMap();
   // 注意从 clusters.value 取响应式代理再回填逆地理结果，直接改原始对象不会触发界面更新
-  for (const c of clusters.value) void resolvePlace(c);
+  if (!props.reverseEnabled || !recognize.value) {
+    for (const c of clusters.value) void resolvePlace(c);
+  } else {
+    let cursor = 0;
+    const jobs = clusters.value.slice();
+    async function identify() {
+      while (run === parseRun && !disposed && cursor < jobs.length) {
+        const c = jobs[cursor++];
+        if (c.reverseState === 'loading') await resolvePlace(c);
+      }
+    }
+    void Promise.all([identify(), identify()]);
+  }
 }
 
 async function resolvePlace(c) {
-  if (!props.reverseEnabled) {
+  if (!props.reverseEnabled || !recognize.value) {
     if (!c.titleTouched && !c.title) c.title = '新足迹';
     c.reverseState = 'off';
     c.placeNote = '未启用地点识别，可手动填写名称';
@@ -524,6 +607,7 @@ function toggleInclude(c, checked) {
 
 function assignPhoto(p, value) {
   const id = value == null || value === '' ? null : String(value);
+  p.skip = false;
   p.assignTo = id && remainingClusters.value.some((c) => c.id === id) ? id : null;
 }
 
@@ -569,6 +653,7 @@ async function confirmImport() {
   if (!targets.length) return;
 
   for (const c of targets) {
+    if (invalidCount(c)) return;
     if (!c.title.trim()) {
       errorText.value = `请给地点 ${c.index} 填写名称`;
       c.titleError = true;
@@ -602,7 +687,7 @@ async function confirmImport() {
       const list = clusterPhotoList(c).filter((p) => p && p.file);
       const prepared = await preparePhotos(list);
       if (disposed) throw new Error('窗口已关闭');
-      if (!prepared.length) {
+      if (prepared.length !== list.length) {
         throw new Error(`「${label}」的照片无法读取，请换成 JPG / PNG 后重试`);
       }
       const payload = {
@@ -627,9 +712,9 @@ async function confirmImport() {
       c.savedId = fp?.id ?? `saved-${i}-${Date.now()}`;
       if (fp) savedFootprints.push(fp);
       savedPhotoTotal += prepared.length;
-      for (const p of pending.value) {
-        if (p.assignTo === c.id) p.assignTo = null;
-      }
+      pending.value = pending.value.filter(p => p.assignTo !== c.id || p.skip);
+      c.photos = list;
+      for (const p of pending.value) if (p.assignTo === c.id) p.assignTo = null;
       importDone.value = i + 1;
     }
 
@@ -686,6 +771,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  cancelParse?.();
   parseRun += 1;
   window.removeEventListener('keydown', onModalKey, true);
   for (const t of timers) clearTimeout(t);
@@ -772,23 +858,27 @@ onBeforeUnmount(() => {
               <circle cx="108" cy="75" r="3" fill="var(--accent)" />
             </svg>
             <h3 class="serif">把旅行照片拖到这里</h3>
-            <p>读取 EXIF 里的 GPS 与拍摄时间，1.5 km 内的照片自动归并成一处足迹，确认后连同照片一起点亮到地图上。</p>
+            <p>根据拍摄时间和位置整理行程。预览时可以选照片、拆分或合并站点。</p>
             <div class="album-drop-actions">
               <button type="button" class="btn primary" @click="openPicker">选择照片</button>
               <button type="button" class="btn ghost" @click="useSamples">用示例相册试试 <em>9 张</em></button>
             </div>
             <div class="album-formats" aria-hidden="true">
               <span><i>01</i> 读取 EXIF 拍摄地点</span>
-              <span><i>02</i> 1.5 km 内自动归并</span>
+              <span><i>02</i> 按时间和距离分组</span>
               <span><i>03</i> 确认后生成足迹与照片</span>
             </div>
           </template>
         </div>
 
         <div v-if="analyzeError" class="album-banner error" role="alert">{{ analyzeError }}</div>
+        <label v-if="reverseEnabled" class="album-recognize">
+          <input v-model="recognize" type="checkbox" :disabled="analyzing" />
+          自动识别地点名称（预览时通过服务端向高德发送候选地点坐标）
+        </label>
         <p class="album-privacy">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 10 0v2" /><rect x="4.5" y="10" width="15" height="10" rx="3" /><path d="M12 14v2.5" /></svg>
-          照片只在本机读取与压缩，点「确认生成」之前不会上传；支持 JPG / HEIC / PNG。没有 GPS 的照片不会被丢弃，可在下一步按时间归入已有足迹。
+          确认前照片留在本机。按同一天、6 小时内、相距不超过 1.5 公里分组。无定位的照片可手动归入已有足迹。
         </p>
       </div>
 
@@ -800,7 +890,7 @@ onBeforeUnmount(() => {
             <div class="album-stat"><b>{{ gpsCount }}</b><span>张含拍摄地点</span></div>
             <div class="album-stat"><b>{{ clusters.length }}</b><span>个候选足迹</span></div>
             <div class="album-stat" :class="{ warn: pending.length > 0 }"><b>{{ pending.length }}</b><span>张待定位</span></div>
-            <button type="button" class="album-repick" title="回到第一步，重新选择照片" @click="resetAll">
+            <button type="button" class="album-repick" :disabled="importing" title="回到第一步，重新选择照片" @click="resetAll">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6" /><path d="M4 5v4h4" /></svg>
               重新选择
             </button>
@@ -813,7 +903,7 @@ onBeforeUnmount(() => {
             <div v-for="(w, i) in parseWarnings" :key="i" class="album-banner warn">{{ w }}</div>
           </div>
 
-          <div class="album-preview" :class="{ single: !clusters.length, 'is-locked': importing }">
+          <div class="album-preview" :inert="importing" :class="{ single: !clusters.length, 'is-locked': importing }">
             <div ref="listEl" class="album-list">
               <template v-if="clusters.length">
                 <article
@@ -878,21 +968,34 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div class="ac-photos">
-                    <div
-                      v-for="(p, i) in clusterPhotoList(c)"
-                      :key="p.id"
-                      class="ac-photo"
-                      :class="{ 'is-pending': !p.hasGps }"
-                      :title="photoTip(p)"
+                    <button
+                      v-for="p in allPhotos(c)" :key="p.id" type="button"
+                      class="ac-photo" :class="{ 'is-pending': !p.hasGps, 'is-skipped': p.skip }"
+                      :disabled="importing || c.savedId != null || !c.include"
+                      :aria-pressed="!p.skip" :aria-label="(p.skip ? '选入 ' : '取消选入 ') + p.name"
+                      :title="photoTip(p)" @click.stop="p.skip = !p.skip"
                     >
                       <img :src="p.previewUrl" alt="" loading="lazy" draggable="false" />
-                      <span v-if="i === MAX_CLUSTER_PHOTOS - 1 && extraCount(c) > 0" class="ac-more">+{{ extraCount(c) }}</span>
+                      <span class="ac-choice">{{ p.skip ? '＋' : '✓' }}</span>
                       <span v-if="!p.hasGps" class="ac-pending-tag">归入</span>
-                    </div>
+                    </button>
                   </div>
-
-                  <p v-if="extraCount(c) > 0" class="ac-warn">一条足迹最多保存 {{ MAX_CLUSTER_PHOTOS }} 张照片，多出的 {{ extraCount(c) }} 张不会导入。</p>
-                  <p v-else-if="assignedPending(c).length" class="ac-assigned">已按拍摄时间归入 {{ assignedPending(c).length }} 张未定位照片。</p>
+                  <template v-if="c.include && c.savedId == null">
+                    <p v-if="invalidCount(c)" class="ac-warn">每站需选 1–{{ MAX_CLUSTER_PHOTOS }} 张。点击照片调整，或把未选照片分成另一站。</p>
+                    <div class="ac-group-tools" v-if="c.photos.length > 1 || remainingClusters.length > 1">
+                      <button v-if="c.photos.length > 1" type="button" class="ac-split"
+                        :disabled="importing || !c.photos.some(p => p.skip) || c.photos.every(p => p.skip)"
+                        @click.stop="splitPhotos(c)">未选定位照片另建一站</button>
+                      <button v-if="remainingClusters.length > 1 && mergeSource !== c.id" type="button" :disabled="importing" @click.stop="mergeSource = c.id">合并到另一站</button>
+                      <select v-if="remainingClusters.length > 1 && mergeSource === c.id" aria-label="合并到另一站，沿用目标的日期和位置"
+                        :disabled="importing" @click.stop @change="mergeInto(c, $event.target.value)">
+                        <option value="">沿用目标站的日期和位置…</option>
+                        <option v-for="other in remainingClusters.filter(o => o.id !== c.id)" :key="other.id" :value="other.id">
+                          {{ other.index }} · {{ other.title }} · {{ other.visitDate }}
+                        </option>
+                      </select>
+                    </div>
+                  </template>
                 </article>
               </template>
 

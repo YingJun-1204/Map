@@ -1,9 +1,7 @@
 // 一键发布 Windows 新版本：自增版本号 → 构建前端 → 同步 → 打包 NSIS → 上传到服务器 → 校验线上 latest.yml
 // 用法（在 desktop 目录）：
-//   npm run release:win              # 默认 patch 版本 +1，例如 1.0.0 → 1.0.1
-//   npm run release:win -- minor     # 次版本号 +1
-//   npm run release:win -- 1.2.0     # 指定版本号（必须大于当前版本）
-//   node scripts/publish.mjs 1.0.2 --skip-upload   # 只本地打包，不上传（调试用）
+//   npm run release:win -- --skip-upload    # 本地构建，默认 patch +1
+//   npm run release:win -- 1.2.0 --upload   # 经确认后仅从正式 Map/main 上传
 // 可用环境变量：
 //   MANJI_DEPLOY_KEY    SSH 私钥路径（默认 ~/Desktop/serve/javaAgentKey.pem）
 //   MANJI_DEPLOY_HOST   服务器地址（默认 ubuntu@110.42.235.108）
@@ -11,7 +9,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { releaseMode } from './release-policy.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,7 +19,8 @@ const pkgPath = path.join(desktopDir, 'package.json');
 const releaseDir = path.join(desktopDir, 'release');
 
 const argv = process.argv.slice(2);
-const skipUpload = argv.includes('--skip-upload');
+const skipUpload = releaseMode(argv, (...args) =>
+  execFileSync('git', args, { cwd: projectDir, encoding: 'utf8' }).trim()) === 'local';
 const spec = argv.find((a) => !a.startsWith('--')) || 'patch';
 
 const DEPLOY_KEY = process.env.MANJI_DEPLOY_KEY || path.join(os.homedir(), 'Desktop', 'serve', 'javaAgentKey.pem');
@@ -69,7 +69,7 @@ function run(cmd, args, opts = {}) {
   if (res.status !== 0) throw new Error(`命令执行失败: ${cmd} ${args.join(' ')}（退出码 ${res.status}）`);
 }
 function sshArgs(remoteCmd) {
-  return ['-i', DEPLOY_KEY, '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes', DEPLOY_HOST, remoteCmd];
+  return ['-i', DEPLOY_KEY, '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes', DEPLOY_HOST, remoteCmd];
 }
 
 const exeName = `Manji-${next}-Setup.exe`;
@@ -128,7 +128,7 @@ try {
     const remoteStage = `${REMOTE_DOWNLOAD_BASE}/.staging-${stamp}`;
     run('ssh', sshArgs(`mkdir -p ${remoteStage}`));
     run('scp', [
-      '-i', DEPLOY_KEY, '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes',
+      '-i', DEPLOY_KEY, '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes',
       exePath, blockmapPath, latestPath, `${DEPLOY_HOST}:${remoteStage}/`,
     ]);
     const remoteScript = [

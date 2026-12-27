@@ -3,9 +3,6 @@ import { ATLAS_MAP } from './travelAtlasData.js';
 
 export { ATLAS_MAP };
 
-export const ATLAS_STORAGE_KEY = 'shj-atlas-v1';
-/** 旧版键名：仅用于读取并迁移用户此前保存的标记 */
-export const LEGACY_STORAGE_KEY = 'shj-conquest-v1';
 export const MAX_SCORE = 170;
 
 /** 五级足迹笔刷 + 擦除；颜色为地图填色（纸面固定暖色系） */

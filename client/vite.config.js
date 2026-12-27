@@ -12,6 +12,7 @@ export default defineConfig({
         .map(chunk => ({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: '/' + chunk.fileName } }));
     },
   }],
+  worker: { format: 'es' },
   server: {
     port: 5173,
     host: '127.0.0.1',

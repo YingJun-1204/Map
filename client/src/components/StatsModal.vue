@@ -4,6 +4,7 @@ import { CATEGORIES } from '../utils.js';
 import GlobeBadge from './GlobeBadge.vue';
 
 const props = defineProps({
+  atlas: Object,
   footprints: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['close']);
@@ -125,7 +126,7 @@ const medalLevel = computed(() => {
           <button
             v-if="!atlasOpen"
             type="button"
-            class="atlas-entry"
+            class="atlas-entry" :disabled="!atlas"
             title="行迹图志"
             aria-label="打开行迹图志"
             @pointerenter="prefetchAtlas"
@@ -165,7 +166,7 @@ const medalLevel = computed(() => {
         </div>
       </header>
 
-      <TravelAtlas v-if="atlasOpen" :footprints="footprints" />
+      <TravelAtlas v-if="atlasOpen && atlas" :store="atlas" :footprints="footprints" />
 
       <div v-else-if="badgeOpen" class="badge-showcase">
         <GlobeBadge :footprints="footprints" />

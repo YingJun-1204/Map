@@ -12,9 +12,9 @@ async function parseResponse(res) {
 let bookId;
 const bookPath = window.manjiDesktop?.isDesktop ? '/api/local/book' : '/api/book';
 
-async function request(path, { method = 'GET', body } = {}) {
+async function request(path, { method = 'GET', body, book = bookId } = {}) {
   const opts = { method, credentials: 'same-origin', headers: {} };
-  if (bookId) opts.headers['X-Manji-Book'] = String(bookId);
+  if (book) opts.headers['X-Manji-Book'] = String(book);
   if (body instanceof FormData) {
     opts.body = body;
   } else if (body !== undefined) {
@@ -39,6 +39,8 @@ export const api = {
   resetCode: (email) => request('/api/auth/reset-code', { method: 'POST', body: { email } }),
   resetPassword: (email, code, newPassword) => request('/api/auth/reset-password', { method: 'POST', body: { email, code, newPassword } }),
   useBook: (id) => { bookId = id; },
+  readAtlas: book => request('/api/atlas', { book }),
+  saveAtlas: (book, marks, revision) => request('/api/atlas', { method: 'PUT', book, body: { marks, revision } }),
   newBook: (name) => request(bookPath + 's', { method: 'POST', body: { name } }),
   renameBook: (id, name) => request(`${bookPath}s/${id}`, { method: 'PATCH', body: { name } }),
   deleteBook: (id, confirmation) => request(`${bookPath}s/${id}`, { method: 'DELETE', body: confirmation }),
