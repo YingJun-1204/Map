@@ -19,7 +19,7 @@ export function saveDemoFootprint({ fields, newFiles, removePhotoIds }, existing
     });
   }
   releaseDemoPhotos(previous.filter((p) => removed.has(p.id)));
-  return { ...fields, inRoute: fields.inRoute === '1', id: existing?.id ?? nextId++, photos };
+  return { ...existing, ...fields, inRoute: fields.inRoute === '1', id: existing?.id ?? nextId++, photos };
 }
 
 // 只保存未打开册子的临时数据，当前册继续沿用地图中的响应式足迹列表。

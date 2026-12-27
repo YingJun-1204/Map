@@ -18,18 +18,28 @@ export function upsertSorted(list, fp) {
   return next;
 }
 
-export function applyRouteSelection(list, selected, modes) {
-  let next = list;
-  for (let i = 0; i < list.length; i++) {
-    const fp = list[i];
+export function routeChanges(list, selected, modes) {
+  const changes = [];
+  for (const fp of list) {
     const inRoute = selected.has(fp.id);
-    const hasMode = modes != null && Object.prototype.hasOwnProperty.call(modes, fp.id);
-    const routeMode = hasMode ? modes[fp.id] : fp.routeMode;
-    if ((fp.inRoute !== false) === inRoute && fp.routeMode === routeMode) continue;
-    if (next === list) next = list.slice();
-    next[i] = { ...fp, inRoute, ...(hasMode ? { routeMode } : {}) };
+    const current = fp.routeMode || 'auto';
+    const routeMode = inRoute ? (modes[fp.id] || current) : current;
+    if ((fp.inRoute !== false) !== inRoute || current !== routeMode) {
+      changes.push({ id: fp.id, revision: fp.revision, inRoute, routeMode });
+    }
   }
-  return next;
+  return changes;
+}
+
+export function applyRouteChanges(list, changes, updatedAt) {
+  if (!changes.length) return list;
+  const byId = new Map(changes.map(item => [item.id, item]));
+  return list.map(fp => {
+    const item = byId.get(fp.id);
+    if (!item || item.revision !== fp.revision) return fp;
+    return { ...fp, inRoute: item.inRoute, routeMode: item.routeMode,
+      ...(updatedAt ? { updatedAt, revision: fp.revision + 1 } : {}) };
+  });
 }
 
 export function numberRoute(ordered, selected) {

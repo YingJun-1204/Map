@@ -3,6 +3,7 @@
 // 使用临时数据目录，不会污染 %APPDATA%\Manji。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { closeTestApp } from './close-test-app.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -586,11 +587,7 @@ try {
   if (logs) console.error('--- Electron 日志 ---\n' + logs.slice(-2500));
   process.exitCode = 1;
 } finally {
-  try { ws?.close(); } catch { /* ignore */ }
-  try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    else child.kill();
-  } catch { /* ignore */ }
+  await closeTestApp(child, ws);
   await sleep(800);
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }

@@ -4,6 +4,7 @@ async function parseResponse(res) {
   if (!res.ok) {
     const err = new Error(data.error || `请求失败（${res.status}）`);
     err.status = res.status;
+    if (res.status === 409 && data.latest) err.latest = data.latest;
     throw err;
   }
   return data;
@@ -12,8 +13,8 @@ async function parseResponse(res) {
 let bookId;
 const bookPath = window.manjiDesktop?.isDesktop ? '/api/local/book' : '/api/book';
 
-async function request(path, { method = 'GET', body, book = bookId } = {}) {
-  const opts = { method, credentials: 'same-origin', headers: {} };
+async function request(path, { method = 'GET', body, book = bookId, signal } = {}) {
+  const opts = { method, signal, credentials: 'same-origin', headers: {} };
   if (book) opts.headers['X-Manji-Book'] = String(book);
   if (body instanceof FormData) {
     opts.body = body;
@@ -45,7 +46,7 @@ export const api = {
   renameBook: (id, name) => request(`${bookPath}s/${id}`, { method: 'PATCH', body: { name } }),
   deleteBook: (id, confirmation) => request(`${bookPath}s/${id}`, { method: 'DELETE', body: confirmation }),
   switchBook: (id) => request(bookPath, { method: 'POST', body: { id } }),
-  logout: () => request('/api/auth/logout', { method: 'POST' }),
+  logout: sessionId => request('/api/auth/logout', { method: 'POST', body: { sessionId }, signal: AbortSignal.timeout(8000) }),
   storage: () => request('/api/account/storage'),
   accountSecurity: () => request('/api/account/security'),
   changePassword: (currentPassword, newPassword) => request('/api/account/password', { method: 'POST', body: { currentPassword, newPassword } }),
@@ -54,11 +55,8 @@ export const api = {
   listFootprints: () => request('/api/footprints'),
   createFootprint: (formData) => request('/api/footprints', { method: 'POST', body: formData }),
   updateFootprint: (id, formData) => request(`/api/footprints/${id}`, { method: 'PUT', body: formData }),
-  setFootprintRoute: (id, inRoute) => request(`/api/footprints/${id}/route`, { method: 'PATCH', body: { inRoute } }),
-  saveRoute: (footprintIds, modes) => request('/api/route', {
-    method: 'PUT',
-    body: modes && Object.keys(modes).length ? { footprintIds, modes } : { footprintIds },
-  }),
+  setFootprintRoute: (id, inRoute, revision) => request(`/api/footprints/${id}/route`, { method: 'PATCH', body: { inRoute, revision } }),
+  saveRoute: changes => request('/api/route', { method: 'PUT', body: { changes } }),
   deleteFootprint: (id) => request(`/api/footprints/${id}`, { method: 'DELETE' }),
   reverse: (lng, lat) => request(`/api/reverse?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`),
   tileCache: () => request('/api/local/tile-cache'),

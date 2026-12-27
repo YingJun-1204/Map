@@ -1,6 +1,6 @@
 <script setup>
 import { previewUrl, vThumbnail } from '../photos.js';
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch, nextTick } from 'vue';
 import { CATEGORIES, compressImage, todayStr } from '../utils.js';
 
 const MAX_PHOTOS = 10;
@@ -37,6 +37,33 @@ const localError = ref('');
 const fileInput = ref(null);
 const titleEl = ref(null);
 let unmounted = false;
+
+// 其他页面保存后合并互不冲突的字段。双方都改过的内容由用户决定。
+const fields = { title, visitDate, category, address, notes, lat, lng, city, province, inRoute };
+const labels = { title:'地点名称', visitDate:'访问日期', category:'足迹类型', address:'地址',
+  notes:'这一站的故事', lat:'纬度', lng:'经度', city:'城市', province:'省份', inRoute:'加入连线' };
+const conflicts = ref([]);
+const reviewed = ref(false);
+const notice = ref(null);
+const display = v => typeof v === 'boolean' ? (v ? '是' : '否') : (v || '空');
+watch(() => props.footprint, (latest, base) => {
+  if (!latest || !base || latest.id !== base.id) return;
+  conflicts.value = [];
+  for (const [key, field] of Object.entries(fields)) {
+    if (base[key] === latest[key] || field.value === latest[key]) continue;
+    if (field.value === base[key]) field.value = latest[key];
+    else conflicts.value.push({ key, value: latest[key] });
+  }
+  const remove = new Set(existing.value.filter(p => p.remove).map(p => p.id));
+  existing.value = latest.photos.map(p => ({ ...p, remove: remove.has(p.id) }));
+  reviewed.value = true;
+  nextTick(() => notice.value?.scrollIntoView({ block: 'nearest' }));
+});
+
+function resolveField(item, useLatest) {
+  if (useLatest) fields[item.key].value = item.value;
+  conflicts.value = conflicts.value.filter(c => c.key !== item.key);
+}
 
 const keptExisting = computed(() => existing.value.filter((p) => !p.remove).length);
 const photoCount = computed(() => keptExisting.value + newFiles.value.length);
@@ -108,6 +135,11 @@ function removeNew(index) {
 
 function submit() {
   localError.value = '';
+  if (conflicts.value.length || props.saving) return;
+  if (photoCount.value > MAX_PHOTOS) {
+    localError.value = '合并其他页面的照片后超过 10 张，请调整后再保存';
+    return;
+  }
   if (processing.value > 0) {
     localError.value = '照片还在处理中，请稍候再保存';
     return;
@@ -125,6 +157,7 @@ function submit() {
     mode: props.mode,
     id: props.footprint?.id,
     fields: {
+      ...(props.footprint ? { revision: props.footprint.revision } : {}),
       title: title.value.trim(),
       visitDate: visitDate.value,
       category: category.value,
@@ -245,15 +278,30 @@ onBeforeUnmount(() => {
           <span>落点坐标 {{ lng.toFixed(5) }}, {{ lat.toFixed(5) }}（GCJ-02）</span>
         </div>
 
+        <div v-if="reviewed" ref="notice" class="auth-hint" role="alert">
+          其他页面刚更新了这条足迹。已合并不同字段和照片，请核对后再保存。
+          <div v-for="item in conflicts" :key="item.key" class="merge-choice">
+            <b>{{ labels[item.key] }}有两份修改</b>
+            <div>最新内容 · {{ display(item.value) }}</div>
+            <div>当前草稿 · {{ display(fields[item.key].value) }}</div>
+            <button class="btn ghost" @click="resolveField(item,true)">采用最新</button>
+            <button class="btn ghost" @click="resolveField(item,false)">保留草稿</button>
+          </div>
+        </div>
         <div v-if="localError || error" class="form-error">{{ localError || error }}</div>
       </div>
 
       <footer class="modal-foot">
         <button type="button" class="btn ghost" :disabled="saving" @click="emit('close')">取消</button>
-        <button type="button" class="btn primary" :disabled="saving || processing > 0" @click="submit">
+        <button type="button" class="btn primary" :disabled="saving || processing > 0 || conflicts.length > 0" @click="submit">
           {{ saving ? '保存中…' : (processing > 0 ? '照片处理中…' : (mode === 'edit' ? '保存修改' : '点亮足迹')) }}
         </button>
       </footer>
     </div>
   </div>
 </template>
+
+<style scoped>
+.merge-choice { margin-top: 10px; text-align: left; overflow-wrap: anywhere; white-space: pre-wrap; }
+.merge-choice div { margin: 5px 0; max-height: 96px; overflow: auto; }
+</style>

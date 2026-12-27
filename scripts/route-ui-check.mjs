@@ -209,6 +209,21 @@ try {
   await browser.eval("(() => { document.querySelector('.route-toggle input').click(); return true; })()");
   await sleep(200);
   await browser.screenshot(path.join(shots, '20-edit-route-check.png'));
+  // 模拟另一编辑页先保存。保留当前页的新备注并合入另一页的新地址。
+  await browser.setInput('.form-card textarea','本页草稿');
+  const remote = await browser.eval(`(async () => {
+    const fp = (await fetch('/api/footprints').then(r=>r.json())).footprints.find(f=>f.title==='西湖断桥残雪');
+    const fd = new FormData();
+    for (const k of ['title','lat','lng','city','province','category','visitDate','revision']) fd.set(k,fp[k]);
+    fd.set('notes','另一页的故事');
+    fd.set('address','另一页的新地址');
+    return (await fetch('/api/footprints/'+fp.id,{method:'PUT',body:fd})).status;
+  })()`);
+  if (remote !== 200) throw new Error('另一页保存失败');
+  await browser.click('.form-card .modal-foot .primary');
+  await browser.waitFor("document.querySelector('.merge-choice')");
+  if (!await browser.eval("document.querySelector('.form-card .primary').disabled && document.querySelector('.form-card textarea').value==='本页草稿'")) throw new Error('冲突草稿未保留');
+  await browser.click('.merge-choice button:last-child');
   await browser.click('.form-card .modal-foot .primary');
   await browser.waitFor("!document.querySelector('.form-card')", 8000);
   await browser.waitFor(routeVisible, 5000);
@@ -222,6 +237,34 @@ try {
     throw new Error(`编辑表单加入连线异常: ${JSON.stringify(final)}`);
   }
 
+  const merged = await browser.eval("fetch('/api/footprints').then(r=>r.json()).then(d=>d.footprints.find(f=>f.title==='西湖断桥残雪'))");
+  if (merged.address !== '另一页的新地址' || merged.notes !== '本页草稿') throw new Error('冲突合并异常');
+  console.log('✓ 按字段保留草稿并合并远端更新');
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(path.join(dataDir,'travel.db'));
+  try {
+    db.exec('BEGIN');
+    const insert = db.prepare("INSERT INTO footprints(user_id,title,lat,lng,visit_date,created_at,updated_at) VALUES (?,'远行',?,?,'2026-01-01','now','now')");
+    for (let i=11; i<1001; i++) insert.run(login.user.id,31+i/5000,117+i/5000);
+    db.exec('COMMIT');
+    await browser.reload();
+    await browser.waitFor("document.querySelector('.nav-badge')?.textContent.trim()==='1001'");
+    for (const [action, expected] of [['全选',1001],['清空',0]]) {
+      await browser.click('.route-tool .tool-cfg:not(.route-play)');
+      await browser.waitFor("document.querySelector('.route-item')");
+      await browser.eval(`[...document.querySelectorAll('.route-bulk button')].find(b=>b.textContent.trim()==='${action}').click()`);
+      if (expected) {
+        await browser.eval("document.querySelector('.route-list').scrollTop=1000000");
+        await browser.waitFor("[...document.querySelectorAll('.route-order')].at(-1).textContent.trim()==='1001'");
+        if (await browser.eval("document.querySelectorAll('.route-leg,.route-item').length>34")) throw new Error('未限制渲染行数');
+      }
+      await browser.click('.route-card .modal-foot .primary');
+      await browser.waitFor("!document.querySelector('.route-card')");
+      if (db.prepare('SELECT SUM(in_route) AS n FROM footprints WHERE user_id=?').get(login.user.id).n !== expected) throw new Error('千站保存结果异常');
+    }
+    console.log('✓ 1001 站按需渲染、末行访问、全选与清空落库');
+  } finally { db.close(); }
   if (browser.errors.length) throw new Error(`页面控制台错误: ${browser.errors.join('; ')}`);
   console.log('✓ 连线选择全流程通过（弹窗勾选 → 保存 → 详情移出 → 表单加入）');
 } finally {

@@ -24,7 +24,15 @@ const quickProvinces = TINY_IDS.map((id) => provinceMap.get(id));
 const C_RING = 2 * Math.PI * 35;
 
 /* ===================== 状态：按册持久化 + 足迹导入 ===================== */
-const state = ref({});
+const marks = ref({});
+const preview = ref(null);
+const state = computed({
+  get: () => preview.value ?? marks.value,
+  set: value => { if (preview.value) preview.value = value; else marks.value = value; },
+});
+const undoMarks = ref(null);
+const clearPending = ref(false);
+const conflict = ref(false);
 const brush = ref(3);
 const flashId = ref('');
 const syncNote = ref('');
@@ -39,12 +47,15 @@ const saving = ref(false);
 let editNumber = 0;
 
 async function persist() {
+  clearPending.value = false;
+  if (preview.value) return;
   const seq = ++editNumber;
   saving.value = true;
   saveError.value = '';
   try {
     await props.store.save(state.value);
   } catch (e) {
+    if (e.status === 409) conflict.value = true;
     if (seq === editNumber) saveError.value = e.message || '保存失败';
   } finally {
     if (seq === editNumber) saving.value = false;
@@ -62,6 +73,8 @@ function showToast(msg) {
 // 不读取旧版的全局缓存，无法确定那些标记属于谁、属于哪本册子。
 async function loadBook() {
   loading.value = true;
+  preview.value = undoMarks.value = null;
+  conflict.value = clearPending.value = false;
   loadError.value = saveError.value = '';
   try {
     const stored = await props.store.load();
@@ -115,12 +128,13 @@ function flashProvince(id) {
 }
 
 function applyBrush(id) {
-  if (!provinceMap.has(id)) return;
+  if (conflict.value || !provinceMap.has(id)) return;
   const cur = state.value[id] || 0;
   const next = (brush.value !== 0 && cur === brush.value) ? 0 : brush.value;
   const nextState = { ...state.value };
   if (next === 0) delete nextState[id];
   else nextState[id] = next;
+  if (!preview.value) undoMarks.value = null;
   state.value = nextState;
   persist();
   flashProvince(id);
@@ -224,6 +238,7 @@ function syncFromFootprints() {
     }
   }
   if (added) {
+    undoMarks.value = null;
     state.value = next;
     persist();
   }
@@ -233,18 +248,24 @@ function syncFromFootprints() {
   showToast(added ? `已点亮 ${added} 个省区` : '足迹省区均已点亮');
 }
 
-function loadSample() {
-  state.value = { ...SAMPLE_STATE };
-  persist();
-  syncNote.value = '已载入示例足迹（19 个省区），可随时清空重来';
-  showToast('已载入示例足迹');
+function togglePreview() {
+  clearPending.value = false;
+  preview.value = preview.value ? null : { ...SAMPLE_STATE };
 }
 
 function clearAll() {
-  state.value = {};
-  persist();
+  if (!clearPending.value) { clearPending.value = true; return; }
+  undoMarks.value = { ...marks.value };
+  marks.value = {};
   syncNote.value = '';
-  showToast('已清空，点击省份重新点亮');
+  persist();
+}
+
+function undoClear() {
+  if (!undoMarks.value) return;
+  marks.value = undoMarks.value;
+  undoMarks.value = null;
+  persist();
 }
 
 /* ===================== 行迹海报 ===================== */
@@ -350,19 +371,34 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="tz-actions">
-        <button type="button" class="tz-btn tz-btn-block" :disabled="!footprintImport.provinces.length" @click="syncFromFootprints">
-          ↺ 按我的足迹点亮<template v-if="footprintImport.provinces.length">（{{ footprintImport.provinces.length }}）</template>
-        </button>
-        <div class="tz-btn-row">
-          <button type="button" class="tz-btn" @click="loadSample">示例足迹</button>
-          <button type="button" class="tz-btn" @click="clearAll">清空</button>
+        <div v-if="preview" class="tz-preview" role="status">
+          <strong>示例预览 · 修改不会保存</strong>
+          <button class="tz-btn tz-btn-block" @click="togglePreview">返回我的图志</button>
         </div>
+        <div v-else-if="clearPending" class="tz-preview" role="alert">
+          <strong>清空本册 {{ stats.lit }} 个省区标记？</strong>
+          <span>足迹和照片会保留。</span>
+          <div class="tz-btn-row">
+            <button class="tz-btn" @click="clearPending = false">取消</button>
+            <button class="tz-btn tz-danger" @click="clearAll">确认清空</button>
+          </div>
+        </div>
+        <template v-else>
+          <button type="button" class="tz-btn tz-btn-block" :disabled="!footprintImport.provinces.length || conflict" @click="syncFromFootprints">
+            ↺ 按我的足迹点亮<template v-if="footprintImport.provinces.length">（{{ footprintImport.provinces.length }}）</template>
+          </button>
+          <div class="tz-btn-row">
+            <button type="button" class="tz-btn" :disabled="saving || !!saveError" @click="togglePreview">预览示例</button>
+            <button v-if="undoMarks" class="tz-btn" :disabled="saving || conflict" @click="undoClear">撤销清空</button>
+            <button v-else type="button" class="tz-btn" :disabled="!stats.lit || saving || !!saveError" @click="clearAll">清空</button>
+          </div>
+        </template>
         <p v-if="saveError" class="tz-note" role="alert">未保存 · {{ saveError }}
           <button type="button" class="tz-btn" @click="loadBook">重新载入</button>
-          <button type="button" class="tz-btn" @click="persist">重试保存</button>
+          <button type="button" class="tz-btn" v-if="!conflict" @click="persist">重试保存</button>
         </p>
         <p v-else-if="saving" class="tz-note" role="status">正在保存…</p>
-        <p v-else-if="syncNote" class="tz-note">{{ syncNote }}</p>
+        <p v-else-if="!preview && syncNote" class="tz-note">{{ syncNote }}</p>
       </div>
     </aside>
 
@@ -532,6 +568,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.tz-preview { display: grid; gap: 8px; font-size: 13px; color: var(--ink); }
+.tz-danger { color: #b23c2a; }
 .tz {
   --tz-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
   --tz-latin: "Cormorant Garamond", "Times New Roman", "Songti SC", serif;

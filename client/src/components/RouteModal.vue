@@ -1,8 +1,9 @@
 <script setup>
 import { previewUrl, vThumbnail } from '../photos.js';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
+import RouteWindow from './RouteWindow.vue';
 import { categoryMeta, formatDate } from '../utils.js';
-import { numberRoute } from '../footprints.js';
+import { numberRoute, routeChanges } from '../footprints.js';
 import {
   ROUTE_MODES, ROUTE_MODE_ORDER, formatRouteKm, haversineKm, normalizeRouteMode, resolveRouteMode,
 } from '../routes.js';
@@ -14,46 +15,40 @@ const props = defineProps({
 const emit = defineEmits(['close', 'save']);
 
 // 父组件数据是倒序（最新在前）；reverse 后即从早到晚的行程顺序
-const ordered = computed(() => props.footprints.slice().reverse());
-const eligible = computed(() => ordered.value.filter((f) => (
-  f.visitDate && Number.isFinite(f.lat) && Number.isFinite(f.lng)
-)));
-const selectedIds = ref(new Set());
-const modes = ref({});
-const ranks = computed(() => numberRoute(eligible.value, selectedIds.value));
+// 保留打开时的版本。其他页面刷新列表时不重置正在编辑的勾选。
+const snapshot = props.footprints;
+const ordered = snapshot.slice().reverse();
+const eligible = ordered.filter(f => f.visitDate && Number.isFinite(f.lat) && Number.isFinite(f.lng));
+const selectedIds = shallowRef(new Set(eligible.filter(f => f.inRoute !== false).map(f => f.id)));
+const modes = ref(Object.fromEntries(eligible.map(f => [f.id, normalizeRouteMode(f.routeMode)])));
+const ranks = computed(() => numberRoute(eligible, selectedIds.value));
 
-watch(() => props.footprints, (list) => {
-  selectedIds.value = new Set(list.filter((f) => f.inRoute !== false).map((f) => f.id));
-  const next = {};
-  for (const f of list) next[f.id] = normalizeRouteMode(f.routeMode);
-  modes.value = next;
-}, { immediate: true });
+const selectedStops = computed(() => eligible.filter((f) => selectedIds.value.has(f.id)));
 
-const selectedStops = computed(() => eligible.value.filter((f) => selectedIds.value.has(f.id)));
-
+// 每个终点仅保留最近一个前驱的距离。插站、移除站点时只重算改变的相邻段。
+const distances = new Map();
 const legs = computed(() => {
   const stops = selectedStops.value;
   const list = [];
   for (let i = 1; i < stops.length; i++) {
-    const from = stops[i - 1];
-    const to = stops[i];
-    const km = haversineKm(from, to);
-    const rawMode = normalizeRouteMode(modes.value[to.id]);
+    const from = stops[i - 1], to = stops[i];
+    let edge = distances.get(to.id);
+    if (edge?.from !== from) {
+      edge = { from, km: haversineKm(from, to) };
+      distances.set(to.id, edge);
+    }
+    const km = edge.km;
     list.push({
-      key: to.id,
-      index: i,
-      from,
-      to,
-      km,
-      rawMode,
-      mode: resolveRouteMode(rawMode, km),
+      id: to.id, index: i, from, to, km,
+      get rawMode() { return modes.value[to.id]; },
+      get mode() { return resolveRouteMode(this.rawMode, km); },
     });
   }
   return list;
 });
 
 const totalKm = computed(() => legs.value.reduce((sum, seg) => sum + (Number.isFinite(seg.km) ? seg.km : 0), 0));
-const allAuto = computed(() => legs.value.length > 0 && legs.value.every((seg) => seg.rawMode === 'auto'));
+const allAuto = computed(() => legs.value.every(seg => seg.rawMode === 'auto'));
 
 function toggle(id) {
   if (props.busy) return;
@@ -63,7 +58,7 @@ function toggle(id) {
 }
 function selectAll() {
   if (props.busy) return;
-  selectedIds.value = new Set(props.footprints.map((f) => f.id));
+  selectedIds.value = new Set(eligible.map((f) => f.id));
 }
 function clearAll() {
   if (props.busy) return;
@@ -71,7 +66,7 @@ function clearAll() {
 }
 function setMode(id, modeKey) {
   if (props.busy) return;
-  modes.value = { ...modes.value, [id]: modeKey };
+  modes.value[id] = modeKey;
 }
 function resetAllAuto() {
   if (props.busy) return;
@@ -81,10 +76,10 @@ function resetAllAuto() {
 }
 function submit() {
   if (props.busy) return;
-  const ids = [...ranks.value.keys()];
-  const payloadModes = {};
-  for (const id of ids) payloadModes[id] = normalizeRouteMode(modes.value[id]);
-  emit('save', { footprintIds: ids, modes: payloadModes });
+  emit('save', {
+    changes: routeChanges(eligible, selectedIds.value, modes.value),
+    count: selectedIds.value.size,
+  });
 }
 </script>
 
@@ -117,10 +112,8 @@ function submit() {
               </div>
             </div>
 
-            <div v-if="ordered.length" class="route-list">
+            <RouteWindow v-if="ordered.length" class="route-list" :rows="ordered" :step="66" v-slot="{ item: fp }">
               <label
-                v-for="fp in ordered"
-                :key="fp.id"
                 class="route-item"
                 :class="{ active: selectedIds.has(fp.id), busy }"
               >
@@ -145,7 +138,7 @@ function submit() {
                 </span>
                 <span class="route-state">{{ selectedIds.has(fp.id) ? '连线中' : '不连线' }}</span>
               </label>
-            </div>
+            </RouteWindow>
             <div v-else class="route-empty">还没有足迹，点亮第一站后再来安排连线吧。</div>
           </section>
 
@@ -159,8 +152,8 @@ function submit() {
               <button type="button" class="route-link" :disabled="busy || !legs.length || allAuto" @click="resetAllAuto">全部自动</button>
             </div>
 
-            <div v-if="legs.length" class="route-legs">
-              <div v-for="seg in legs" :key="seg.key" class="route-leg">
+            <RouteWindow v-if="legs.length" class="route-legs" :rows="legs" :step="88" v-slot="{ item: seg }">
+              <div class="route-leg">
                 <div class="route-leg-top">
                   <span class="route-leg-index">{{ seg.index }}</span>
                   <span class="route-leg-title" :title="`${seg.from.title} → ${seg.to.title}`">
@@ -190,7 +183,7 @@ function submit() {
                   </div>
                 </div>
               </div>
-            </div>
+            </RouteWindow>
             <div v-else class="route-legs-empty">
               <span>勾选至少 2 站后，这里会按日期列出每一段行程，你可以逐段切换飞机、火车、自驾或轮渡。</span>
             </div>

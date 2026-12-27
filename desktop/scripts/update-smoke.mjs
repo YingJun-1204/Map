@@ -21,7 +21,7 @@ const shotsDir = path.join(desktopDir, 'screenshots');
 fs.mkdirSync(shotsDir, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const childEnv = { ...process.env, MANJI_DEBUG_PORT: String(debugPort), MANJI_DATA_DIR: dataDir, MANJI_DEVTOOLS: '' };
+const childEnv = { ...process.env, MANJI_TEST_NO_TRAY: '1', MANJI_DEBUG_PORT: String(debugPort), MANJI_DATA_DIR: dataDir, MANJI_DEVTOOLS: '' };
 delete childEnv.MANJI_DISABLE_UPDATE;
 const child = spawn(exe, [], { cwd: path.dirname(exe), env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
 let logs = '';

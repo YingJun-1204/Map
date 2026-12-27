@@ -80,6 +80,9 @@ db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email
 
 // 旧库迁移：是否参与旅行连线（默认参与，用户可在连线设置里自由勾选）
 const footprintColumns = db.prepare('PRAGMA table_info(footprints)').all().map((c) => c.name);
+if (!footprintColumns.includes('revision')) {
+  db.exec('ALTER TABLE footprints ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+}
 if (!footprintColumns.includes('in_route')) {
   db.exec('ALTER TABLE footprints ADD COLUMN in_route INTEGER NOT NULL DEFAULT 1');
 }

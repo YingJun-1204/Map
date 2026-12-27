@@ -4,7 +4,7 @@ import SearchBar from './components/SearchBar.vue';
 import { setPhotoOwner, forgetPhotos } from './photos.js';
 import { atlasStore } from './atlasStore.js';
 import { api } from './api.js';
-import { applyRouteSelection, newestFirst, upsertSorted } from './footprints.js';
+import { applyRouteChanges, newestFirst, upsertSorted } from './footprints.js';
 import { createDemoBooks, saveDemoFootprint, releaseDemoPhotos } from './demo.js';
 import { guessCategory, formatBytes, categoryLabel } from './utils.js';
 
@@ -134,7 +134,32 @@ async function switchBook(id) {
 }
 const isDemo = computed(() => user.value?.demo === true);
 const booting = ref(true);
-const startup = Promise.all([desktop ? null : api.me().catch(() => null), api.config().catch(() => null)]);
+// 仅存不具备登录能力的会话标识。掉线重开时先补办退出，不加载原用户的私人内容。
+const logoutKey = 'manji-pending-logout';
+const pendingLogout = ref(!desktop && localStorage.getItem(logoutKey) || '');
+const endingSession = ref(false);
+async function retryLogout() {
+  const sid = pendingLogout.value;
+  if (!sid || endingSession.value) return;
+  endingSession.value = true;
+  try {
+    const result = await api.logout(sid);
+    if (!result.ok || pendingLogout.value !== sid) return;
+    if (localStorage.getItem(logoutKey) === sid) localStorage.removeItem(logoutKey);
+    pendingLogout.value = '';
+    if (!result.replaced) toast('已退出登录');
+  } catch { /* 保持待退出状态，联网或手动点击后再试 */ }
+  finally { endingSession.value = false; }
+}
+function syncLogout(event) {
+  if (desktop || event.key !== logoutKey) return;
+  pendingLogout.value = localStorage.getItem(logoutKey) || '';
+  if (pendingLogout.value) {
+    if (booting.value && !user.value) sessionEpoch++;
+    expireSession();
+  }
+}
+const startup = Promise.all([desktop || pendingLogout.value ? null : api.me().catch(() => null), api.config().catch(() => null)]);
 const config = ref({
   searchProvider: 'photon',
   hasAmap: false,
@@ -591,6 +616,10 @@ function switchAuth(mode) {
 }
 
 async function submitAuth({ mode, identifier, email, code, password, newPassword }) {
+  if (pendingLogout.value) {
+    authError.value = '上次退出尚未完成，请先重试退出';
+    return;
+  }
   if (authBusy.value || booting.value || user.value) return;
   authBusy.value = true;
   authError.value = '';
@@ -652,7 +681,11 @@ function onSecurityNotify(payload) {
 }
 
 function onUserUpdated(nextUser) {
-  if (user.value && nextUser) user.value = { ...user.value, ...nextUser };
+  if (user.value?.id !== nextUser?.id || !nextUser) return;
+  if (nextUser.sessionId && nextUser.sessionId !== user.value.sessionId) {
+    sessionChannel?.postMessage({ type: 'session' });
+  }
+  user.value = { ...user.value, ...nextUser };
 }
 
 async function logout() {
@@ -661,7 +694,9 @@ async function logout() {
   if (demo) {
     footprints.value.forEach((fp) => releaseDemoPhotos(fp.photos));
   } else {
-    try { await api.logout(); } catch { /* ignore */ }
+    pendingLogout.value = user.value.sessionId || 'legacy-' + user.value.id;
+    try { localStorage.setItem(logoutKey, pendingLogout.value); }
+    catch { toast('浏览器存储不可用，请联网完成退出后再关闭页面', 'error'); }
     sessionChannel?.postMessage({ type: 'session' });
   }
   sessionEpoch += 1;
@@ -681,7 +716,8 @@ async function logout() {
   tempPin.value = null;
   addMode.value = false;
   clearFilters();
-  toast(demo ? '已退出体验，临时修改已清空' : '已退出登录');
+  if (demo) toast('已退出体验，临时修改已清空');
+  else await retryLogout();
 }
 
 /* --------------------------- map & selection --------------------------- */
@@ -881,7 +917,11 @@ async function submitForm(payload) {
       ui.form = null;
       openAuth('login');
     } else {
-      formError.value = e.message || '保存失败，请稍后再试';
+      if (e.latest && e.latest.id === payload.id && ui.form?.footprint?.id === payload.id) {
+        upsertFootprint(e.latest);
+        ui.form.footprint = e.latest;
+        formError.value = '';
+      } else formError.value = e.message || '保存失败，请稍后再试';
       if (e.status === 413) loadStorage(); // 空间不足：刷新一下容量显示
     }
   } finally {
@@ -1045,18 +1085,15 @@ function toggleRoutePlayback() {
 
 async function saveRouteSelection(payload) {
   if (routeBusy.value) return;
-  const ids = Array.isArray(payload) ? payload : payload?.footprintIds;
-  const modes = Array.isArray(payload) || !payload?.modes ? null : payload.modes;
-  if (!Array.isArray(ids)) return;
+  const { changes, count } = payload;
   const epoch = sessionEpoch;
   routeBusy.value = true;
   try {
-    const res = isDemo.value ? { footprintIds: ids, modes } : await api.saveRoute(ids, modes);
+    const result = isDemo.value || !changes.length ? {} : await api.saveRoute(changes);
     if (epoch !== sessionEpoch) return;
-    const selected = new Set(res.footprintIds || ids);
-    footprints.value = applyRouteSelection(footprints.value, selected, res.modes || modes);
+    footprints.value = applyRouteChanges(footprints.value, changes, result.updatedAt);
     ui.route = false;
-    const n = selected.size;
+    const n = count;
     toast(n < 2 ? '已保存连线设置，至少选择 2 站才会显示连线' : `已保存旅行连线（${n} 站）`, 'success');
   } catch (err) {
     if (epoch !== sessionEpoch) return;
@@ -1074,7 +1111,7 @@ async function toggleSelectedRoute() {
   const epoch = sessionEpoch;
   routeItemBusy.value = fp.id;
   try {
-    const res = isDemo.value ? { footprint: { ...fp, inRoute: next } } : await api.setFootprintRoute(fp.id, next);
+    const res = isDemo.value ? { footprint: { ...fp, inRoute: next } } : await api.setFootprintRoute(fp.id, next, fp.revision);
     if (epoch !== sessionEpoch) return;
     upsertFootprint(res.footprint);
     toast(next ? '已加入旅行连线' : '已移出旅行连线', 'success');
@@ -1152,6 +1189,11 @@ function restorePage(event) {
 
 onMounted(async () => {
   window.addEventListener('pageshow', restorePage);
+  if (!desktop) {
+    window.addEventListener('online', retryLogout);
+    window.addEventListener('storage', syncLogout);
+    if (pendingLogout.value) void retryLogout();
+  }
   window.addEventListener('keydown', onKey);
   initUpdates();
   initClosePrompt();
@@ -1160,7 +1202,7 @@ onMounted(async () => {
   if (desktop && cfg?.localBooks?.current) {
     user.value = cfg.localBooks.current;
     api.useBook(user.value.id);
-  } else if (epoch === sessionEpoch && meRes?.user) user.value = meRes.user;
+  } else if (!pendingLogout.value && epoch === sessionEpoch && meRes?.user) user.value = meRes.user;
   if (cfg) config.value = { ...config.value, ...cfg };
   if (user.value) {
     void loadStorage();
@@ -1183,6 +1225,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('pageshow', restorePage);
+  window.removeEventListener('online', retryLogout);
+  window.removeEventListener('storage', syncLogout);
   window.removeEventListener('keydown', onKey);
   if (idleTask != null) window.cancelIdleCallback(idleTask);
   sessionChannel?.close();
@@ -1213,6 +1257,11 @@ onBeforeUnmount(() => {
       @route-play-change="routePlaying = $event"
       @effect-error="onEffectError"
     />
+
+    <div v-if="pendingLogout" class="logout-status glass" role="status">
+      <span>{{ endingSession ? '正在退出登录…' : '退出尚未完成，联网后将自动重试' }}</span>
+      <button v-if="!endingSession" type="button" class="btn ghost" @click="retryLogout">重试退出</button>
+    </div>
 
     <!-- 品牌 -->
     <header class="brand glass">

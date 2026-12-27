@@ -46,28 +46,33 @@ function backToStats() {
 
 const stats = computed(() => {
   const fps = props.footprints || [];
-  const photoCount = fps.reduce((n, f) => n + (f.photos?.length || 0), 0);
-  const cities = new Set(fps.map((f) => (f.city || f.province || '').trim()).filter(Boolean));
-  const provinces = new Set(fps.map((f) => (f.province || '').trim()).filter(Boolean));
-
-  const byYearMap = new Map();
+  let photoCount = 0;
+  const cities = new Set(), provinces = new Set();
+  const byYearMap = new Map(), catCount = new Map();
+  let first = '', last = '';
   for (const f of fps) {
-    const y = f.visitDate ? f.visitDate.slice(0, 4) : '';
-    if (y) byYearMap.set(y, (byYearMap.get(y) || 0) + 1);
+    photoCount += f.photos?.length || 0;
+    const city = (f.city || f.province || '').trim();
+    const province = (f.province || '').trim();
+    if (city) cities.add(city);
+    if (province) provinces.add(province);
+    catCount.set(f.category, (catCount.get(f.category) || 0) + 1);
+    if (!f.visitDate) continue;
+    const y = f.visitDate.slice(0, 4);
+    byYearMap.set(y, (byYearMap.get(y) || 0) + 1);
+    if (!first || f.visitDate < first) first = f.visitDate;
+    if (f.visitDate > last) last = f.visitDate;
   }
   const byYear = [...byYearMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([year, count]) => ({ year, count }));
   const maxYear = Math.max(1, ...byYear.map((y) => y.count));
 
-  const catCount = new Map();
-  for (const f of fps) catCount.set(f.category, (catCount.get(f.category) || 0) + 1);
   const byCat = CATEGORIES
     .map((c) => ({ ...c, count: catCount.get(c.key) || 0 }))
     .filter((c) => c.count > 0)
     .sort((a, b) => b.count - a.count);
   const maxCat = Math.max(1, ...byCat.map((c) => c.count));
 
-  const dates = fps.map((f) => f.visitDate).filter(Boolean).sort();
-  const span = dates.length ? `${dates[0].slice(0, 4)} – ${dates[dates.length - 1].slice(0, 4)}` : '—';
+  const span = first ? first.slice(0, 4) + ' – ' + last.slice(0, 4) : '—';
 
   return { total: fps.length, photoCount, cityCount: cities.size, provinceCount: provinces.size, byYear, maxYear, byCat, maxCat, span };
 });

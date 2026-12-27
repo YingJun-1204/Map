@@ -1,4 +1,4 @@
-// 存储配额回归测试：启动一个使用临时数据目录、较小配额（0.8MB）的独立后端，验证
+// 存储配额回归测试：启动一个使用临时数据目录、按样本大小设置配额的独立后端，验证
 // 容量接口、正常上传计数、超额 413 与文件清理、编辑「删旧换新」扣减、删除后释放、孤儿文件清理。
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +13,7 @@ const dataDir = path.join(tmp, 'data');
 const uploadsDir = path.join(tmp, 'uploads');
 const PORT = 3199;
 const BASE = `http://127.0.0.1:${PORT}`;
-const QUOTA_MB = 0.8;
+
 const cosMode = process.env.PHOTO_STORAGE === 'cos';
 if (cosMode && !process.env.COS_PREFIX?.startsWith('manji-test/')) throw new Error('需要独立的 COS 测试前缀');
 const diskCount = cosMode ? 0 : 2;
@@ -21,6 +21,7 @@ const diskCount = cosMode ? 0 : 2;
 const photo = fs.readFileSync(path.join(serverDir, 'seed', 'photos', 'xihu.jpg'));
 const thumb = fs.readFileSync(path.join(serverDir, 'seed', 'photos', 'thumbs', 'xihu.jpg'));
 const EXPECTED_BYTES = photo.byteLength + thumb.byteLength;
+const QUOTA_MB = EXPECTED_BYTES / (1024 * 1024); // 第一组刚好填满配额
 
 let failed = 0;
 function check(name, cond, extra = '') {
@@ -108,7 +109,7 @@ try {
 
   // 3. 超额上传被拒绝（413），文件被清理，数据不变
   const c2 = await call('/api/footprints', { method: 'POST', body: buildForm({ ...fields, title: '超额' }, { photos: [photo], thumbs: [thumb] }) });
-  check('超出配额返回 413 并提示已用/配额', c2.status === 413 && /存储空间不足/.test(c2.data?.error || '') && /0\.8 MB/.test(c2.data?.error || ''), JSON.stringify(c2));
+  check('超出配额返回 413 并提示已用/配额', c2.status === 413 && /存储空间不足/.test(c2.data?.error || '') && c2.data.error.includes(QUOTA_MB.toFixed(1) + ' MB'), JSON.stringify(c2));
   await sleep(150);
   check('超额上传的文件已清理', uploadCount() === diskCount, `当前 ${uploadCount()}`);
   const s1 = await call('/api/account/storage');
@@ -117,13 +118,13 @@ try {
 
   // 4. 编辑：删掉旧图并上传 1 张新图 → 扣减后可成功
   const fp1 = c1.data.footprint;
-  const upd = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm({ ...fields, title: '删旧换新' }, { photos: [photo], thumbs: [thumb], removeIds: [fp1.photos[0].id] }) });
+  const upd = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm({ ...fields, revision: fp1.revision, title: '删旧换新' }, { photos: [photo], thumbs: [thumb], removeIds: [fp1.photos[0].id] }) });
   await sleep(150);
   check('编辑时删旧换新不超额且成功', upd.status === 200 && upd.data.footprint?.title === '删旧换新' && upd.data.footprint?.photos?.length === 1 && upd.data.storage?.usedBytes === EXPECTED_BYTES, JSON.stringify(upd).slice(0, 300));
   check('换图后上传目录文件数正确', uploadCount() === diskCount, `当前 ${uploadCount()}`);
 
   // 5. 编辑：不删旧图再加 1 张 → 超额 413，原足迹不变
-  const upd2 = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm(fields, { photos: [photo], thumbs: [thumb] }) });
+  const upd2 = await call(`/api/footprints/${fp1.id}`, { method: 'PUT', body: buildForm({ ...fields, revision: upd.data.footprint.revision }, { photos: [photo], thumbs: [thumb] }) });
   await sleep(150);
   const fpAfter = (await call('/api/footprints')).data.footprints?.[0];
   check('编辑追加照片超额返回 413', upd2.status === 413 && /存储空间不足/.test(upd2.data?.error || ''), JSON.stringify(upd2));

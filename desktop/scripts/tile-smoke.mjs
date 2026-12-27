@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { closeTestApp } from './close-test-app.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +21,7 @@ async function launch(offline) {
   if (!exe) args.push('.');
   const child = spawn(exe || electronPath, args, {
     cwd: dir, stdio: 'ignore',
-    env: { ...process.env, MANJI_DATA_DIR: root, MANJI_DISABLE_UPDATE: '1', MANJI_DEBUG_PORT: String(port) },
+    env: { ...process.env, MANJI_TEST_NO_TRAY: '1', MANJI_DATA_DIR: root, MANJI_DISABLE_UPDATE: '1', MANJI_DEBUG_PORT: String(port) },
   });
   const exited = once(child, 'exit');
   let ws;
@@ -77,8 +78,7 @@ async function launch(offline) {
       console.log('✓ 离线未命中、清空确认和统计正常');
     }
   } finally {
-    ws?.close();
-    child.kill();
+    await closeTestApp(child, ws);
     await exited;
     await sleep(650);
   }

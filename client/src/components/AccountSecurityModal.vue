@@ -90,7 +90,8 @@ async function submitPassword() {
   pwdBusy.value = true;
   emit('busy', true);
   try {
-    await api.changePassword(currentPassword.value, newPassword.value);
+    const result = await api.changePassword(currentPassword.value, newPassword.value);
+    emit('user-updated', result.user);
     currentPassword.value = '';
     newPassword.value = '';
     confirmPassword.value = '';

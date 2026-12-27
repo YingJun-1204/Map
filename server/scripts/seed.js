@@ -21,7 +21,7 @@ if (!user) {
     console.log(`已把旧演示账号迁移为邮箱账号：${DEMO_USER} / ${DEMO_PASSWORD}`);
   } else {
     const info = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
-      .run(DEMO_USER, DEMO_USER, hashPassword(DEMO_PASSWORD), nowIso());
+      .run(DEMO_USER, DEMO_USER, await hashPassword(DEMO_PASSWORD), nowIso());
     user = { id: Number(info.lastInsertRowid) };
     console.log(`已创建演示账号：${DEMO_USER} / ${DEMO_PASSWORD}`);
   }

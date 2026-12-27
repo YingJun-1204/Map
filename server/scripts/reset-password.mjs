@@ -28,5 +28,5 @@ if (!row) {
 }
 
 db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-  .run(hashPassword(newPassword), row.id);
+  .run(await hashPassword(newPassword), row.id);
 console.log(`已重置用户「${row.email || row.username}」的密码（${nowIso()}），该账号在所有设备上的旧登录均已失效。`);

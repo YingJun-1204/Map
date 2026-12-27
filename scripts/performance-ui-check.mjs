@@ -195,8 +195,22 @@ try {
     await click('.avatar-btn');
     await browser.waitFor("document.querySelector('.um-logout')");
     assert.equal(await browser.eval("document.querySelector('.um-name').textContent.trim()"), demo ? 'demo' : 'demo@example.com');
+    if (!demo) await browser.send('Network.emulateNetworkConditions', {
+      offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
     await click('.um-logout');
     await browser.waitFor("document.querySelector('.nav-login')");
+    if (!demo) {
+      await browser.waitFor("document.querySelector('.logout-status button')");
+      assert.equal(await browser.eval("document.body.innerText.includes('已退出登录')"), false);
+      await browser.send('Network.emulateNetworkConditions', {
+        offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+      });
+      await browser.reload();
+      await browser.waitFor("document.querySelector('.nav-login') && !document.querySelector('.logout-status')");
+      assert.equal(await browser.eval("fetch('/api/auth/me').then(r=>r.json()).then(r=>r.user)"), null);
+      console.log('✓ 断网退出不报假成功，联网刷新后旧会话已清除');
+    }
     console.log('✓ ' + (demo ? '手机体验' : '正式账号') + ' 新建、重命名、切换、删除确认及地图复用');
   }
   const click = selector => browser.click(selector);
@@ -226,6 +240,29 @@ try {
   await wait('.nav-badge');
   await showAtlas();
   assert.equal(await lit(), after);
+  const atlasCalls = () => requests.filter(p => p === '/api/atlas').length;
+  const originalCalls = atlasCalls();
+  const action = label => browser.eval(`[...document.querySelectorAll('.tz-btn')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`);
+  await action('预览示例');
+  await click('.tz-quick-btn');
+  await action('返回我的图志');
+  assert.equal(await lit(), after);
+  await action('清空');
+  await action('取消');
+  assert.equal(atlasCalls(), originalCalls);
+  await action('清空');
+  await action('确认清空');
+  await browser.waitFor("!document.querySelector('.tz-note[role=status]')");
+  assert.notEqual(await lit(), after);
+  await action('撤销清空');
+  await browser.waitFor("!document.querySelector('.tz-note[role=status]')");
+  assert.equal(await lit(), after);
+  assert.equal(atlasCalls(), originalCalls + 2);
+  await browser.reload();
+  await wait('.nav-badge');
+  await showAtlas();
+  assert.equal(await lit(), after);
+  console.log('✓ 示例预览不写库，清空需确认，撤销后刷新与原标记一致');
   await closeStats();
   console.log('✓ 正式账号图志刷新后恢复');
   const atlasRequests = requests.filter(p => p === '/api/atlas').length;

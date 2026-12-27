@@ -87,7 +87,7 @@ function showMainWindow() {
 function hideToTray() {
   if (!mainWindow) return;
   mainWindow.hide();
-  if (tray && !trayHintShown && process.platform === 'win32') {
+  if (tray && !overrideRoot && !trayHintShown && process.platform === 'win32') {
     trayHintShown = true;
     try {
       tray.displayBalloon({
@@ -122,8 +122,14 @@ function refreshTrayMenu() {
   ]));
 }
 
+function destroyTray() {
+  const icon = tray;
+  tray = null;
+  if (icon && !icon.isDestroyed()) icon.destroy();
+}
+
 function createTray() {
-  if (tray) return;
+  if (tray || (overrideRoot && process.env.MANJI_TEST_NO_TRAY === '1')) return;
   try {
     const iconPath = path.join(APP_ROOT, 'build', 'icon.ico');
     tray = new Tray(iconPath);
@@ -133,7 +139,7 @@ function createTray() {
     refreshTrayMenu();
   } catch (err) {
     console.warn('[manji] 创建托盘图标失败:', err?.message || err);
-    tray = null;
+    destroyTray();
   }
 }
 
@@ -238,8 +244,10 @@ function installDownloadedUpdate() {
   setImmediate(() => {
     try {
       // 静默安装并在更新完成后自动重新启动漫迹
+      isQuitting = true;
       autoUpdater.quitAndInstall(true, true);
     } catch (err) {
+      isQuitting = false;
       patchUpdateState({ status: 'error', error: String(err?.message || err || '安装更新失败') });
     }
   });
@@ -390,6 +398,7 @@ function createWindow({ port, desktopToken }) {
 
   // Windows 关机/注销时不要拦截关闭
   win.on('query-session-end', () => { isQuitting = true; });
+  win.on('session-end', destroyTray);
 
   ipcMain.removeHandler('manji:close-answer');
   ipcMain.handle('manji:close-answer', (event, choice) => {
@@ -430,7 +439,7 @@ function createWindow({ port, desktopToken }) {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
   });
 
-  win.on('closed', () => { mainWindow = null; });
+  win.on('closed', () => { mainWindow = null; destroyTray(); });
   win.loadURL(`${origin}/`);
 }
 
@@ -442,7 +451,8 @@ if (!gotLock) {
     showMainWindow();
   });
 
-  app.on('before-quit', () => { isQuitting = true; });
+  app.on('before-quit', () => { isQuitting = true; destroyTray(); });
+  app.on('will-quit', destroyTray);
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);

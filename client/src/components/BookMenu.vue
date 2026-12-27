@@ -19,7 +19,7 @@ const titles = { create: '新建足迹册', rename: '重命名足迹册', remove
 const current = computed(() => props.state.current);
 const canSave = computed(() => {
   if (pending.value) return false;
-  if (action.value === 'remove') return (!props.manage && !props.count) || name.value === current.value.name;
+  if (action.value === 'remove') return name.value === current.value.name;
   return name.value.trim() && (action.value !== 'rename' || name.value.trim() !== current.value.name);
 });
 
@@ -37,7 +37,7 @@ async function submit() {
   pending.value = true;
   try {
     const { id } = current.value;
-    const confirmation = { name: props.manage ? name.value : current.value.name, footprints: props.count, photos: props.photos ?? props.state.photos };
+    const confirmation = { name: name.value, footprints: props.count, photos: props.photos ?? props.state.photos };
     if (props.manage) {
       await props.manage(action.value, action.value === 'remove' ? confirmation : { name: name.value.trim() });
       open('');
@@ -72,8 +72,8 @@ async function submit() {
   <form v-else class="book-edit" @submit.prevent="submit" @keydown.esc.stop="!pending && open('')">
     <div class="field">
       <span class="field-label">{{ titles[action] }}</span>
-      <p v-if="action === 'remove'" class="book-warning">将永久删除「{{ current.name }}」和其中的 {{ count }} 条足迹、{{ photos ?? state.photos }} 张照片。此操作无法撤销。</p>
-      <input v-if="action !== 'remove' || manage || count" ref="input" v-model="name" :disabled="pending" :maxlength="32"
+      <p v-if="action === 'remove'" class="book-warning">将永久删除「{{ current.name }}」和其中的 {{ count }} 条足迹、{{ photos ?? state.photos }} 张照片，以及本册的图志标记。此操作无法撤销。</p>
+      <input ref="input" v-model="name" :disabled="pending" :maxlength="32"
         :placeholder="action === 'remove' ? '输入完整册名确认删除' : '例如，川西自驾'" aria-label="足迹册名称" />
     </div>
     <div v-if="error" class="form-error" role="alert">{{ error }}</div>

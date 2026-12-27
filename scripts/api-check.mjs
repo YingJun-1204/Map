@@ -231,48 +231,53 @@ check('校验失败后上传文件已清理', uploadCount() === c1);
 const c2 = uploadCount();
 const tenPhotos = Array.from({ length: 10 }, () => photo);
 const tenThumbs = Array.from({ length: 10 }, () => thumb);
-const over = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '改名' }, { photos: tenPhotos, thumbs: tenThumbs }) });
+const over = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, revision: fp.revision, title: '改名' }, { photos: tenPhotos, thumbs: tenThumbs }) });
 check('编辑后总数超 10 张返回 400', over.status === 400, JSON.stringify(over.data));
 await new Promise((r) => setTimeout(r, 200));
 check('超限后新上传文件已清理', uploadCount() === c2);
 check('超限失败未改动原足迹', (await call('/api/footprints')).data.footprints?.[0]?.title === '接口测试足迹');
 
 // 6. 编辑：移除旧照片、新增 2 张（带缩略图）
-const upd = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '改名后的足迹', category: '人文' }, { photos: [photo, photo], thumbs: [thumb, thumb], removeIds: [fp.photos[0].id] }) });
+const upd = await call(`/api/footprints/${fp.id}`, { method: 'PUT', body: fpForm({ ...baseFields, revision: fp.revision, title: '改名后的足迹', category: '人文' }, { photos: [photo, photo], thumbs: [thumb, thumb], removeIds: [fp.photos[0].id] }) });
 check('编辑：删旧图加新图', upd.status === 200 && upd.data.footprint?.photos?.length === 2 && upd.data.footprint.title === '改名后的足迹');
 await new Promise((r) => setTimeout(r, 200));
 check('旧照片与旧缩略图文件已删除', await removed(originals));
 check('新照片都有缩略图', upd.data.footprint.photos.every((p) => p.thumbUrl !== p.url));
 
 // 6.5 连线选择：单条移出/加入、编辑保留选择、批量保存、参数校验
+const stale = await call('/api/footprints/' + fp.id, { method: 'PUT', body: fpForm({ ...baseFields, revision: fp.revision }) });
+check('拒绝旧编辑页覆盖更新', stale.status === 409 && upd.data.footprint.revision === fp.revision + 1);
 const fp2Res = await call('/api/footprints', { method: 'POST', body: fpForm({ ...baseFields, title: '连线测试第二站', visitDate: '2026-05-03' }) });
 const fp2 = fp2Res.data.footprint;
 check('创建第二站默认加入连线', fp2Res.status === 201 && fp2?.inRoute === true);
-const routeOff = await call(`/api/footprints/${fp2.id}/route`, { method: 'PATCH', json: { inRoute: false } });
+const routeOff = await call(`/api/footprints/${fp2.id}/route`, { method: 'PATCH', json: { inRoute: false, revision: fp2.revision } });
 check('单条足迹移出连线', routeOff.status === 200 && routeOff.data.footprint?.inRoute === false, JSON.stringify(routeOff.data));
 const badRoute = await call(`/api/footprints/${fp2.id}/route`, { method: 'PATCH', json: { inRoute: 'maybe' } });
 check('连线开关非法参数返回 400', badRoute.status === 400);
-const keepRoute = await call(`/api/footprints/${fp2.id}`, { method: 'PUT', body: fpForm({ ...baseFields, title: '连线测试第二站', visitDate: '2026-05-03' }) });
+const keepRoute = await call(`/api/footprints/${fp2.id}`, { method: 'PUT', body: fpForm({ ...baseFields, revision: routeOff.data.footprint.revision, title: '连线测试第二站', visitDate: '2026-05-03' }) });
 check('编辑未传连线字段时保留原选择', keepRoute.status === 200 && keepRoute.data.footprint?.inRoute === false);
-const saveOne = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp2.id] } });
-const listAfterRoute = (await call('/api/footprints')).data.footprints || [];
+const legChange = (item, inRoute, routeMode = 'auto') => ({ id: item.id, revision: item.revision, inRoute, routeMode });
+const save = (changes, book) => call('/api/route', { method: 'PUT', book, json: { changes } });
+const first = upd.data.footprint, second = keepRoute.data.footprint;
+check('旧连线页面须刷新', (await call('/api/route', { method:'PUT', json:{footprintIds:[first.id]} })).status === 409);
+check('版本冲突时整批回滚', (await save([legChange(first, false), legChange(fp2,true)])).status === 409);
+const saveOne = await save([legChange(first,false), legChange(second,true)]);
+const listAfterRoute = (await call('/api/footprints')).data.footprints;
 check('列表按日期倒序，照片顺序与编辑响应一致', listAfterRoute[0]?.id === fp2.id
-  && JSON.stringify(listAfterRoute[1]?.photos) === JSON.stringify(upd.data.footprint.photos));
-check('批量保存连线：只保留指定足迹', saveOne.status === 200 && saveOne.data.footprintIds?.length === 1 && listAfterRoute.find((f) => f.id === fp2.id)?.inRoute === true && listAfterRoute.find((f) => f.id === fp.id)?.inRoute === false, JSON.stringify(saveOne.data));
-const saveBoth = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id, fp2.id] } });
-check('批量保存连线：去重并恢复两站', saveBoth.status === 200 && saveBoth.data.footprintIds?.length === 2);
-const saveModes = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { [fp2.id]: 'ferry' } } });
-const afterModes = (await call('/api/footprints')).data.footprints || [];
-check('批量保存连线：可逐段设置交通方式', saveModes.status === 200
-  && saveModes.data.modes?.[fp2.id] === 'ferry'
-  && afterModes.find((f) => f.id === fp2.id)?.routeMode === 'ferry'
-  && afterModes.find((f) => f.id === fp.id)?.routeMode === 'auto', JSON.stringify(saveModes.data));
-const badMode = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { [fp2.id]: 'rocket' } } });
-check('连线交通方式非法值返回 400', badMode.status === 400);
-const badModeId = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, fp2.id], modes: { 99999999: 'plane' } } });
-check('连线交通方式包含不存在的足迹返回 400', badModeId.status === 400);
-const badRouteIds = await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id, 99999999] } });
-check('批量保存包含不存在的足迹返回 400', badRouteIds.status === 400);
+  && JSON.stringify(listAfterRoute[1]?.photos) === JSON.stringify(first.photos));
+check('批量保存连线：只保留指定足迹', saveOne.status === 200 && saveOne.data.changed === 2 &&
+  listAfterRoute[0].inRoute && !listAfterRoute[1].inRoute);
+const restore = legChange(listAfterRoute[1], true);
+check('重复 ID 拒绝写入', (await save([restore,restore])).status === 400);
+check('批量保存连线：恢复两站', (await save([restore])).status === 200);
+const saveModes = await save([legChange(listAfterRoute[0],true,'ferry')]);
+const afterModes = (await call('/api/footprints')).data.footprints;
+check('仅修改指定站点交通方式，未提交的站点仍参与', saveModes.status === 200
+  && afterModes[0].routeMode === 'ferry' && afterModes[1].routeMode === 'auto' && afterModes.every(f=>f.inRoute));
+check('连线交通方式非法值返回 400', (await save([legChange(afterModes[1],true,'rocket')])).status === 400);
+check('不存在的足迹无法更改交通方式', (await save([legChange({id:9999999,revision:1},true,'train')])).status === 409);
+check('禁止旧单站请求覆盖新交通方式', (await call('/api/footprints/'+fp2.id+'/route',
+  {method:'PATCH',json:{inRoute:false,revision:fp2.revision}})).status === 409);
 
 // 同一账号的册子按请求头隔离，配额仍按整个账号计量。
 const bookA = (await call('/api/footprints')).data.bookState.current;
@@ -286,6 +291,8 @@ check('默认足迹册与最后一本删除保护', bookA.name === '我的足迹
   (await call('/api/books/' + bookA.id, { method: 'DELETE', json: { name: bookA.name, footprints: 2, photos: 2 }, book: bookA.id })).status === 409);
 check('拒绝空白或超长册名', (await createBook('  ')).status === 400 && (await createBook('旅'.repeat(33))).status === 400);
 const previousUser = (await call('/api/auth/me')).data.user;
+check('旧会话重试退出不能清除新登录', (await call('/api/auth/logout',{method:'POST',json:{sessionId:'previous'}})).data.replaced &&
+  previousUser.sessionId && (await call('/api/auth/me')).data.user?.sessionId === previousUser.sessionId);
 const previousStops = (await call('/api/footprints', { book: bookA.id })).data.footprints;
 const renameExisting = await call('/api/books/' + bookA.id, { method: 'PATCH', book: bookA.id, json: { name: '我走过的路' } });
 const renamedList = (await call('/api/footprints', { book: bookA.id })).data;
@@ -307,11 +314,11 @@ check('多册时旧客户端不能误写', (await call('/api/route', { method: '
 check('禁止跨册编辑和删除', (await call('/api/footprints/' + fp.id, { method: 'PUT', book: bookB.id, body: fpForm(baseFields) })).status === 404 &&
   (await call('/api/footprints/' + fp.id, { method: 'DELETE', book: bookB.id })).status === 404);
 check('禁止跨册改连线', (await call('/api/footprints/' + fp.id + '/route', { method: 'PATCH', book: bookB.id, json: { inRoute: false } })).status === 404 &&
-  (await call('/api/route', { method: 'PUT', book: bookB.id, json: { footprintIds: [fp.id] } })).status === 400);
+  (await save([legChange(afterModes[1],false)],bookB.id)).status === 409);
 const isolated = await call('/api/footprints', { method: 'POST', book: bookB.id, body: fpForm(baseFields, { photos: [photo], thumbs: [thumb] }) });
 const image = isolated.data.footprint.photos[0];
 check('新册写入照片，配额合计三张', isolated.status === 201 && isolated.data.storage.photoCount === 3);
-await call('/api/route', { method: 'PUT', book: bookB.id, json: { footprintIds: [] } });
+check('新册单独清空连线', (await save([legChange(isolated.data.footprint,false)],bookB.id)).status === 200);
 check('清空当前册连线未改动原册', (await call('/api/footprints', { book: bookA.id })).data.footprints.every(f => f.inRoute));
 const switchTo = (book, id) => call('/api/book', { method: 'POST', book, json: { id } });
 check('切回旧册，另一标签仍能访问新册', (await switchTo(bookB.id, bookA.id)).data.footprints.length === 2 &&
@@ -347,7 +354,7 @@ check('整册删除只清理对应原图与缩略图', await removed(removedBook
 cookie = userBCookie;
 check('他人无法删除该足迹', (await call(`/api/footprints/${fp.id}`, { method: 'DELETE' })).status === 404);
 check('他人无法修改该足迹连线状态', (await call(`/api/footprints/${fp.id}/route`, { method: 'PATCH', json: { inRoute: false } })).status === 404);
-check('他人无法把该足迹加入自己的连线', (await call('/api/route', { method: 'PUT', json: { footprintIds: [fp.id] } })).status === 400);
+check('他人无法把该足迹加入自己的连线', (await save([legChange(afterModes[1],true)])).status === 409);
 cookie = userACookie1;
 check('删除连线测试第二站', (await call(`/api/footprints/${fp2.id}`, { method: 'DELETE' })).status === 200);
 

@@ -61,6 +61,7 @@ if (local) {
   });
 }
 app.use(compression());
+app.use('/api/route', express.json({ limit: '1mb' }));
 app.use(express.json({ limit: '256kb' }));
 if (local) {
   app.use('/api/local', local.requireBook);
@@ -96,8 +97,21 @@ const bindLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 15, message:
 const resetLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, message: '重置密码尝试过于频繁，请 15 分钟后再试' });
 const emailCodeLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20, message: '获取验证码太频繁，请稍后再试' });
 // 不存在用户时也做一次等价耗时的哈希校验，降低通过响应时间枚举用户名的风险
-const TIMING_GUARD_HASH = local ? null : hashPassword('timing-guard-not-a-real-password');
-const publicUser = (row) => ({ id: row.id, username: row.username, email: row.email || '' });
+const TIMING_GUARD_HASH = local ? null : await hashPassword('timing-guard-not-a-real-password');
+const publicUser = (row) => ({ id: row.id, username: row.username, email: row.email || '', sessionId: row.sessionId });
+
+function issueSession(res, row) {
+  const user = { ...row, sessionId: randomUUID() };
+  setAuthCookie(res, signToken(user));
+  return publicUser(user);
+}
+
+function ensureCurrent(row) {
+  const fresh = findUserSecurityById.get(row.id);
+  if (!fresh || fresh.token_version !== row.token_version || fresh.email !== row.email) {
+    throw httpError(409, '账号已变化，请重新登录');
+  }
+}
 
 // 条件和排序规则匹配 idx_users_email_unique，跳过桌面版的空邮箱。
 const findUserByEmail = db.prepare("SELECT * FROM users WHERE email != '' AND email COLLATE NOCASE = ?");
@@ -140,17 +154,17 @@ const originalName = (file) => Buffer.from(file.originalname || '', 'latin1').to
 
 const fmtMB = (bytes) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
-function storageUsage(userId) {
-  const row = db.prepare(
-    `SELECT COALESCE(SUM(p.size_bytes + p.thumb_size_bytes), 0) AS used, COUNT(*) AS cnt
+const sumUsage = db.prepare(
+  `SELECT COALESCE(SUM(p.size_bytes + p.thumb_size_bytes), 0) AS used, COUNT(*) AS cnt
      FROM photos p JOIN footprints f ON f.id = p.footprint_id
      WHERE f.user_id = ?`,
-  ).get(userId);
+);
+function storageUsage(userId) {
+  const row = sumUsage.get(userId);
   return { usedBytes: Number(row?.used || 0), photoCount: Number(row?.cnt || 0) };
 }
 
-function storagePayload(userId) {
-  const { usedBytes, photoCount } = storageUsage(userId);
+function storagePayload(userId, { usedBytes, photoCount } = storageUsage(userId)) {
   const quotaBytes = config.userQuotaBytes;
   const limited = quotaBytes > 0;
   const rawPercent = limited ? (usedBytes / quotaBytes) * 100 : null;
@@ -191,6 +205,7 @@ function isValidDateString(s) {
 function serializeFootprint(row, photoRows = []) {
   return {
     id: row.id,
+    revision: row.revision,
     title: row.title,
     address: row.address,
     city: row.city,
@@ -382,23 +397,23 @@ web.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
   if (!/^\d{6}$/.test(code)) throw httpError(400, '请输入 6 位邮箱验证码');
   if (findUserByEmail.get(email)) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
 
+  const hash = await hashPassword(password);
   verifyEmailCode({ email, purpose: 'register', code });
   const ts = nowIso();
   let info;
   try {
     info = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
-      .run(email, email, hashPassword(password), ts);
+      .run(email, email, hash, ts);
   } catch (e) {
     // 并发注册同一邮箱时由唯一索引兜底
     if (String(e?.message || '').includes('UNIQUE')) throw httpError(409, '该邮箱已注册，请直接登录或找回密码');
     throw e;
   }
   const user = { id: Number(info.lastInsertRowid), username: email, email, token_version: 0 };
-  setAuthCookie(res, signToken(user));
-  res.status(201).json({ user: publicUser(user) });
+  res.status(201).json({ user: issueSession(res, user) });
 }));
 
-web.post('/api/auth/login', loginLimiter, (req, res, next) => {
+web.post('/api/auth/login', loginLimiter, async (req, res, next) => {
   try {
     const identifier = String(req.body?.username ?? '').trim();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -413,13 +428,12 @@ web.post('/api/auth/login', loginLimiter, (req, res, next) => {
     if (identifier.length > 254 || password.length > 72) throw httpError(401, badCredential);
     const row = findUserByEmail.get(normalizeEmail(identifier));
     if (!row) {
-      verifyPassword(password, TIMING_GUARD_HASH);
+      await verifyPassword(password, TIMING_GUARD_HASH);
       throw httpError(401, badCredential);
     }
-    if (!verifyPassword(password, row.password_hash)) throw httpError(401, badCredential);
-    const user = { id: row.id, username: row.username, email: row.email || '', token_version: row.token_version ?? 0 };
-    setAuthCookie(res, signToken(user));
-    res.json({ user: publicUser(row) });
+    if (!await verifyPassword(password, row.password_hash)) throw httpError(401, badCredential);
+    ensureCurrent(row);
+    res.json({ user: issueSession(res, row) });
   } catch (err) {
     next(err);
   }
@@ -451,18 +465,24 @@ web.post('/api/auth/reset-password', resetLimiter, asyncRoute(async (req, res) =
 
   const row = findUserByEmail.get(email);
   if (!row) {
-    verifyPassword('timing-guard', TIMING_GUARD_HASH);
+    await verifyPassword('timing-guard', TIMING_GUARD_HASH);
     throw httpError(400, '验证码不正确或已过期，请重新获取');
   }
+  const hash = await hashPassword(newPassword);
+  ensureCurrent(row);
   verifyEmailCode({ email, purpose: 'reset', code, userId: row.id });
   db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-    .run(hashPassword(newPassword), row.id);
+    .run(hash, row.id);
   const fresh = findUserSecurityById.get(row.id);
-  setAuthCookie(res, signToken(fresh));
-  res.json({ ok: true, user: publicUser(fresh) });
+  res.json({ ok: true, user: issueSession(res, fresh) });
 }));
 
 web.post('/api/auth/logout', (req, res) => {
+  // 掉线期间可能已经在另一标签页重新登录。延迟重试仅针对原会话。
+  const current = currentUser(req);
+  if (req.body?.sessionId && current && current.sessionId !== req.body.sessionId) {
+    return res.json({ ok: true, replaced: true });
+  }
   clearAuthCookie(res);
   res.json({ ok: true });
 });
@@ -524,7 +544,7 @@ web.post('/api/account/email', bindLimiter, webAuthRequired, (req, res, next) =>
 });
 
 // 修改密码：校验当前密码；成功后递增 token_version 使其他设备上的旧登录失效，并为当前会话签发新 Cookie
-web.post('/api/account/password', passwordLimiter, webAuthRequired, (req, res, next) => {
+web.post('/api/account/password', passwordLimiter, webAuthRequired, async (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
@@ -532,13 +552,14 @@ web.post('/api/account/password', passwordLimiter, webAuthRequired, (req, res, n
     if (!currentPassword) throw httpError(400, '请输入当前密码');
     if (newPassword.length < 6 || newPassword.length > 72) throw httpError(400, '新密码长度需为 6–72 位');
     const row = db.prepare('SELECT password_hash, token_version FROM users WHERE id = ?').get(req.user.id);
-    if (!row || !verifyPassword(currentPassword, row.password_hash)) throw httpError(400, '当前密码不正确');
-    if (verifyPassword(newPassword, row.password_hash)) throw httpError(400, '新密码不能与当前密码相同');
+    if (!row || !await verifyPassword(currentPassword, row.password_hash)) throw httpError(400, '当前密码不正确');
+    if (await verifyPassword(newPassword, row.password_hash)) throw httpError(400, '新密码不能与当前密码相同');
+    const hash = await hashPassword(newPassword);
+    ensureCurrent(req.user);
     db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-      .run(hashPassword(newPassword), req.user.id);
+      .run(hash, req.user.id);
     const fresh = findUserSecurityById.get(req.user.id);
-    setAuthCookie(res, signToken(fresh));
-    res.json({ ok: true, user: publicUser(fresh) });
+    res.json({ ok: true, user: issueSession(res, fresh) });
   } catch (err) {
     next(err);
   }
@@ -586,11 +607,12 @@ app.post('/api/footprints', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asy
     assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
     await stagePhotos(incoming);
     const ts = nowIso();
-    let id;
+    let id, usage;
     db.exec('BEGIN IMMEDIATE');
     try {
       // 配额检查放在事务内，避免并发上传同时通过检查导致超额
-      assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
+      usage = storageUsage(req.user.id);
+      assertQuota(usage.usedBytes, addBytes);
       webBooks?.ensureExists(req.user.id, req.bookId);
       const info = db.prepare(
         `INSERT INTO footprints (user_id, ${local ? '' : 'book_id, '}title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
@@ -605,7 +627,11 @@ app.post('/api/footprints', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asy
       db.exec('ROLLBACK');
       throw err;
     }
-    res.status(201).json({ footprint: getFootprintForUser(id, req), storage: storagePayload(req.user.id) });
+    // 从事务内快照到响应之间没有 await，直接使用刚提交的精确增量。
+    const storage = storagePayload(req.user.id, {
+      usedBytes: usage.usedBytes + addBytes, photoCount: usage.photoCount + files.photos.length,
+    });
+    res.status(201).json({ footprint: getFootprintForUser(id, req), storage });
   } finally {
     await finishPhotos(incoming, committed);
   }
@@ -620,6 +646,11 @@ app.put('/api/footprints/:id', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), 
     const existing = Number.isFinite(id) ? db.prepare(`SELECT * FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req)) : null;
     if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
 
+    if (Number(req.body.revision) !== existing.revision) {
+      return res.status(409).json({
+        error: '这条足迹已更新，请核对后再保存', latest: getFootprintForUser(id, req),
+      });
+    }
     const data = validateFootprintBody(req.body, { defaultInRoute: existing.in_route !== 0 });
 
     // 要删除的旧照片
@@ -651,15 +682,15 @@ app.put('/api/footprints/:id', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), 
     db.exec('BEGIN IMMEDIATE');
     try {
       // 上传期间另一请求可能已编辑或删除该足迹，不能按旧快照重复扣减配额。
-      const fresh = db.prepare(`SELECT updated_at FROM footprints WHERE id=? AND ${inBook}`).get(id, ...scope(req));
-      if (!fresh || fresh.updated_at !== existing.updated_at ||
+      const fresh = db.prepare(`SELECT revision FROM footprints WHERE id=? AND ${inBook}`).get(id, ...scope(req));
+      if (!fresh || fresh.revision !== existing.revision ||
           photosOfFootprint(id).map(p => p.id).join() !== currentPhotos.map(p => p.id).join()) {
-        throw httpError(409, '足迹已变更，请刷新后重试');
+        throw Object.assign(httpError(409, '足迹已变更，请核对后再保存'), { staleFootprint: true });
       }
       const currentUsed = storageUsage(req.user.id).usedBytes;
       assertQuota(Math.max(0, currentUsed - freedBytes), addBytes);
       db.prepare(
-        `UPDATE footprints SET title = ?, address = ?, city = ?, province = ?, lat = ?, lng = ?, category = ?, visit_date = ?, notes = ?, in_route = ?, updated_at = ?
+        `UPDATE footprints SET title = ?, address = ?, city = ?, province = ?, lat = ?, lng = ?, category = ?, visit_date = ?, notes = ?, in_route = ?, updated_at = ?, revision = revision + 1
          WHERE id = ? AND ${inBook}`,
       ).run(data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, id, ...scope(req));
 
@@ -675,6 +706,9 @@ app.put('/api/footprints/:id', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), 
       committed = true;
     } catch (err) {
       db.exec('ROLLBACK');
+      if (err.staleFootprint) {
+        return res.status(409).json({ error: err.message, latest: getFootprintForUser(id, req) });
+      }
       throw err;
     }
 
@@ -692,9 +726,10 @@ app.patch('/api/footprints/:id/route', requireBook, (req, res, next) => {
     const id = Number(req.params.id);
     const inRoute = req.body?.inRoute;
     if (!Number.isFinite(id) || typeof inRoute !== 'boolean') throw httpError(400, '参数不正确');
-    const existing = db.prepare(`SELECT id FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req));
+    const existing = db.prepare(`SELECT id, revision FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req));
     if (!existing) throw httpError(404, '这条足迹不存在或已被删除');
-    db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND ${inBook}`)
+    if (req.body.revision !== existing.revision) throw httpError(409, '足迹已更新，请刷新后重试');
+    db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND ${inBook}`)
       .run(inRoute ? 1 : 0, nowIso(), id, ...scope(req));
     res.json({ footprint: getFootprintForUser(id, req) });
   } catch (err) {
@@ -702,57 +737,39 @@ app.patch('/api/footprints/:id/route', requireBook, (req, res, next) => {
   }
 });
 
-// 批量保存连线选择与交通方式：传入要参与连线的足迹 id 列表，其余全部移出连线；
-// modes 可选，形如 { [footprintId]: 'auto' | 'plane' | 'train' | 'drive' | 'ferry' }。
+// 只写用户改过的站点。整批在同一事务中校验版本，避免另一页面新增的站点被移出。
+const updateLeg = db.prepare(`UPDATE footprints SET in_route=?, route_mode=?, updated_at=?, revision=revision+1
+  WHERE id=? AND revision=? AND ${inBook}`);
 app.put('/api/route', requireBook, (req, res, next) => {
   try {
     if (!req.is('application/json')) throw httpError(400, '请求格式不正确');
-    const raw = req.body?.footprintIds;
-    if (!Array.isArray(raw) || raw.length > 1000) throw httpError(400, '参数不正确');
-    const ids = [...new Set(raw.map(Number))];
-    if (!ids.every((id) => Number.isInteger(id) && id > 0)) throw httpError(400, '参数不正确');
-    const ownedRows = db.prepare(`SELECT id, in_route, route_mode FROM footprints WHERE ${inBook}`).all(...scope(req));
-    const owned = new Map(ownedRows.map((r) => [r.id, r]));
-    if (ids.some((id) => !owned.has(id))) throw httpError(400, '包含不存在的足迹');
-    const modes = new Map();
-    if (req.body?.modes != null) {
-      const rawModes = req.body.modes;
-      if (typeof rawModes !== 'object' || Array.isArray(rawModes)) throw httpError(400, '参数不正确');
-      for (const [key, value] of Object.entries(rawModes)) {
-        const id = Number(key);
-        if (!Number.isInteger(id) || id <= 0 || !owned.has(id)) throw httpError(400, '包含不存在的足迹');
-        if (typeof value !== 'string' || !ROUTE_MODES.includes(value)) throw httpError(400, '交通方式参数不正确');
-        modes.set(id, value);
+    if (req.body?.footprintIds) throw httpError(409, '连线保存方式已更新，请刷新页面后重试');
+    const changes = req.body?.changes;
+    if (!Array.isArray(changes)) throw httpError(400, '缺少连线修改内容');
+    const seen = new Set();
+    for (const item of changes) {
+      if (!item || !Number.isSafeInteger(item.id) || item.id < 1 || seen.has(item.id) ||
+          !Number.isSafeInteger(item.revision) || item.revision < 1 ||
+          typeof item.inRoute !== 'boolean' || !ROUTE_MODES.includes(item.routeMode)) {
+        throw httpError(400, '站点、版本或交通方式不正确');
       }
+      seen.add(item.id);
     }
-    const wanted = new Set(ids);
     const ts = nowIso();
-    const update = db.prepare(`UPDATE footprints SET in_route = ?, updated_at = ? WHERE id = ? AND ${inBook}`);
-    const updateMode = db.prepare(`UPDATE footprints SET route_mode = ?, updated_at = ? WHERE id = ? AND ${inBook}`);
-    let changed = 0;
+    const owner = scope(req);
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const row of ownedRows) {
-        const nextVal = wanted.has(row.id) ? 1 : 0;
-        if ((row.in_route ? 1 : 0) !== nextVal) {
-          update.run(nextVal, ts, row.id, ...scope(req));
-          changed += 1;
-        }
-        const nextMode = modes.get(row.id);
-        if (nextMode && nextMode !== row.route_mode) {
-          updateMode.run(nextMode, ts, row.id, ...scope(req));
-          changed += 1;
-        }
+      for (const {id, revision, inRoute, routeMode} of changes) {
+        const result = updateLeg.run(Number(inRoute), routeMode, ts, id, revision, ...owner);
+        if (!result.changes) throw httpError(409, '有站点已修改或删除，本次连线未保存。请刷新后重试');
       }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
-    res.json({ ok: true, footprintIds: ids, changed, modes: Object.fromEntries(modes) });
-  } catch (err) {
-    next(err);
-  }
+    res.json({ ok: true, changed: changes.length, updatedAt: ts });
+  } catch (err) { next(err); }
 });
 
 app.delete('/api/footprints/:id', requireBook, asyncRoute(async (req, res) => {
@@ -858,7 +875,9 @@ app.use((err, req, res, next) => {
   let status = err.status || 500;
   let message = err.message || '服务器开小差了';
 
-  if (err.code === 'LIMIT_FILE_SIZE') {
+  if (req.path === '/api/route' && err.type === 'entity.too.large') {
+    message = '本次修改过多，请分批保存连线';
+  } else if (err.code === 'LIMIT_FILE_SIZE') {
     status = 413;
     message = '单张照片不能超过 10MB，请压缩后重试';
   } else if (err.code === 'LIMIT_FILE_COUNT') {

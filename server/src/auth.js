@@ -10,28 +10,51 @@ const COOKIE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 // 每个已登录请求都会查一次用户，预编译语句避免重复解析 SQL
 const findUserById = db.prepare('SELECT id, username, email, token_version, created_at FROM users WHERE id = ?');
 
+// 每项 scrypt 占用线程池和内存。限制在途任务并为文件操作留出线程。
+const queue = [];
+let running = 0;
+function derive(password, salt) {
+  if (queue.length >= 24) throw Object.assign(new Error('登录请求较多，请稍后重试'), { status: 503 });
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      running++;
+      const done = (error, key) => {
+        running--;
+        queue.shift()?.();
+        if (error) reject(error);
+        else resolve(key);
+      };
+      try { crypto.scrypt(password, salt, 64, done); }
+      catch (err) { done(err); }
+    };
+    if (running < 2) start();
+    else queue.push(start);
+  });
+}
+
 /** scrypt 哈希，格式：scrypt$salt$hash */
-export function hashPassword(password) {
+export async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const hash = (await derive(password, salt)).toString('hex');
   return `scrypt$${salt}$${hash}`;
 }
 
-export function verifyPassword(password, stored) {
+export async function verifyPassword(password, stored) {
   try {
     const [scheme, salt, hash] = String(stored).split('$');
     if (scheme !== 'scrypt' || !salt || !hash) return false;
     const expected = Buffer.from(hash, 'hex');
-    const actual = crypto.scryptSync(password, salt, 64);
+    const actual = await derive(password, salt);
     return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
-  } catch {
+  } catch (err) {
+    if (err.status === 503) throw err;
     return false;
   }
 }
 
 export function signToken(user) {
   // tv（token version）写入 JWT：修改或重置密码后递增版本号，旧设备上的令牌立即失效
-  return jwt.sign({ uid: user.id, username: user.username, tv: user.token_version ?? 0 }, config.jwtSecret, { expiresIn: TOKEN_TTL });
+  return jwt.sign({ sid: user.sessionId, uid: user.id, username: user.username, tv: user.token_version ?? 0 }, config.jwtSecret, { expiresIn: TOKEN_TTL });
 }
 
 export function setAuthCookie(res, token) {
@@ -84,7 +107,7 @@ export function currentUser(req) {
     if (!row) return null;
     // 令牌版本号不一致（密码已被修改/重置）时视为未登录
     if ((payload.tv ?? 0) !== (row.token_version ?? 0)) return null;
-    return row;
+    return { ...row, sessionId: payload.sid || "legacy-" + row.id };
   } catch {
     return null;
   }
