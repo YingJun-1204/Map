@@ -1,3 +1,10 @@
+<p align="center">
+  <a href="https://map.yingzhengyu.cn/download/manji/promo/manji-clouds-1080p.mp4"><img src="docs/media/manji-clouds.jpg" width="100%" alt="点击播放漫迹宣传片《那天的云》，片长 48 秒"></a>
+</p>
+<p align="center">
+  <a href="https://map.yingzhengyu.cn/download/manji/promo/manji-clouds-1080p.mp4"><strong>▶ 播放《那天的云》</strong></a> · 48 秒 · 1080p　｜　<a href="docs/media/manji-clouds.mp4">微信分享版（720p · 9.42 MB）</a>
+</p>
+
 # 漫迹 · 个人旅行足迹地图
 
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
