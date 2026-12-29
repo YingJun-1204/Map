@@ -63,13 +63,29 @@ try {
     if (request.url.startsWith(BASE)) requests.push(new URL(request.url).pathname);
   });
   const attempts = new Map();
-  let held, failing;
+  let held, failing, heldConfig;
+  let blocked = false, down = false, delayConfig = false, failOriginal = false, failedTiles = 0;
   browser.on('Fetch.requestPaused', ({ requestId, request }) => {
     const url = new URL(request.url);
     if (url.pathname.includes('leaflet-')) {
       if (held) return browser.send('Fetch.continueRequest', { requestId });
       held = requestId;
       return;
+    }
+    if (url.origin === BASE) {
+      if (delayConfig && url.pathname === '/api/config') {
+        heldConfig = requestId;
+        return;
+      }
+      if ((down && url.pathname === '/api/footprints') ||
+          (failOriginal && url.pathname.startsWith('/api/photos/') && !url.pathname.includes('-thumb-'))) {
+        return browser.send('Fetch.fulfillRequest', { requestId, responseCode: 503, body: '' });
+      }
+      return browser.send('Fetch.continueRequest', { requestId });
+    }
+    if (blocked) {
+      failedTiles++;
+      return browser.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     }
     failing ??= url.search;
     if (!attempts.has(url.search)) attempts.set(url.search, []);
@@ -81,7 +97,7 @@ try {
     });
   });
   await browser.send('Fetch.enable', { patterns: [
-    { urlPattern: '*assets/leaflet-*.js' }, { urlPattern: 'https://*.is.autonavi.com/*' },
+    { urlPattern: BASE + '/api/*' }, { urlPattern: '*assets/leaflet-*.js' }, { urlPattern: 'https://*.is.autonavi.com/*' },
   ] });
   await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.live = new Set();
@@ -106,7 +122,20 @@ try {
   console.log('✓ 暂停地图引擎期间可打开登录框，瓦片优先级分层，失败最多换域重试两次');
   const login = await browser.eval("fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'demo@example.com',password:'demo1234'})}).then(r=>r.json())");
   assert.ok(login?.user);
-  await browser.reload();
+  blocked = down = delayConfig = true;
+  await browser.send('Page.navigate', { url: BASE + '/?recovery' });
+  await browser.waitFor("document.querySelector('.read-status[role=alert]') && document.querySelector('.map-notice button')");
+  assert.ok(heldConfig);
+  assert.equal(await browser.eval("!!document.querySelector('.onboarding')"), false);
+  assert.ok(failedTiles > 0 && failedTiles <= 20, '连续失败应暂停请求');
+  console.log('✓ 配置接口等待时可读取足迹，503 不显示为空册，底图连续失败后暂停，尝试次数', failedTiles);
+  blocked = down = delayConfig = false;
+  failing = 'none';
+  await browser.send('Fetch.continueRequest', { requestId: heldConfig });
+  await browser.click('.map-notice button');
+  await browser.click('.read-status button');
+  await browser.waitFor("document.querySelector('.nav-badge') && !document.querySelector('.map-notice,.read-status,.leaflet-tile:not(.leaflet-tile-loaded)')");
+  console.log('✓ 底图与列表均可在原页面重试恢复');
   const countPhotos = () => requests.filter(p => p.startsWith('/api/photos/'));
   await browser.waitFor("document.querySelector('.fp-pin-photo img[src^=blob]')");
   const toggle = () => browser.click('.top-actions .nav-btn');
@@ -125,13 +154,18 @@ try {
   console.log('✓ 地图和足迹册共享 ' + first.length + ' 张缩略图，重开无重复下载，未请求原图');
   const card = '.tl-card:has(.tl-thumb img[src^=blob])';
   const thumb = await browser.eval(`document.querySelector('${card} img').src`);
+  failOriginal = true;
   await browser.click(card);
-  await browser.waitFor("document.querySelector('.detail-hero img')?.naturalWidth");
+  await browser.waitFor("document.querySelector('.detail-hero .photo-retry') && document.querySelector('.detail-hero .preview')?.naturalWidth");
+  failOriginal = false;
+  await browser.click('.detail-hero .photo-retry');
+  await browser.waitFor("document.querySelector('.detail-hero .ready img.original')?.naturalWidth");
+  console.log('✓ 原图失败保留缩略图，重试并解码后显示高清图');
   const original = await browser.eval("document.querySelector('.detail-hero img').src");
   await browser.click('.detail-hero img');
   await browser.waitFor("document.querySelector('.lightbox img')?.naturalWidth");
   assert.equal(await browser.eval("document.querySelector('.lightbox img').src"), original);
-  assert.equal(countPhotos().filter(p => !p.includes('-thumb-')).length, 1);
+  assert.equal(countPhotos().filter(p => !p.includes('-thumb-')).length, 2); // 一次 503，一次成功，灯箱不再重发
   await browser.click('.lb-close');
   await browser.click('.detail-foot .danger-ghost');
   await browser.click('.detail-foot .danger');

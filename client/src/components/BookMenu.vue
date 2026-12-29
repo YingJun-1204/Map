@@ -1,15 +1,15 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue';
-import { api } from '../api.js';
 
 const props = defineProps({
   state: { type: Object, required: true },
   count: { type: Number, required: true },
   photos: Number,
   switching: Boolean,
-  manage: Function,
+  manage: { type: Function, required: true },
+  local: Boolean,
 });
-const emit = defineEmits(['switch', 'renamed']);
+const emit = defineEmits(['switch']);
 const action = ref('');
 const input = ref(null);
 const name = ref('');
@@ -36,26 +36,16 @@ async function submit() {
   error.value = '';
   pending.value = true;
   try {
-    const { id } = current.value;
     const confirmation = { name: name.value, footprints: props.count, photos: props.photos ?? props.state.photos };
-    if (props.manage) {
-      await props.manage(action.value, action.value === 'remove' ? confirmation : { name: name.value.trim() });
-      open('');
-    } else if (action.value === 'rename') {
-      emit('renamed', await api.renameBook(id, name.value.trim()));
-      open('');
-    } else {
-      if (action.value === 'create') await api.newBook(name.value.trim());
-      else await api.deleteBook(id, confirmation);
-      window.location.reload();
-    }
+    await props.manage(action.value, action.value === 'remove' ? confirmation : { name: name.value.trim() });
+    open('');
   } catch (e) { error.value = e.message; }
   finally { pending.value = false; }
 }
 </script>
 
 <template>
-  <p class="um-sub"><template v-if="manage">本册 · </template>{{ count }} 条足迹 · {{ photos ?? state.photos }} 张照片<template v-if="!manage"> · 仅保存在本机</template></p>
+  <p class="um-sub"><template v-if="!local">本册 · </template>{{ count }} 条足迹 · {{ photos ?? state.photos }} 张照片<template v-if="local"> · 仅保存在本机</template></p>
   <template v-if="!action">
     <label class="field book-switch">
       <select aria-label="当前足迹册" :value="current.id" :disabled="switching || state.books.length < 2" @change="emit('switch', Number($event.target.value))">

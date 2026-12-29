@@ -1,4 +1,4 @@
-import { retirePhotos, drainCleanup } from './photos.js';
+import { retirePhotos, scheduleCleanup } from './photos.js';
 
 // 网页版仍以 users 为登录、配额和照片所有权边界。册号仅用于在账号内分类。
 export function openWebBooks(db) {
@@ -134,7 +134,7 @@ export function openWebBooks(db) {
         req.bookId = req.books.current.id;
         if (action === 'rename') return res.json({ bookState: req.books });
         if (action === 'create') res.status(201);
-        if (action === 'remove') drainCleanup().catch(() => console.warn('[books] 照片将在后台继续清理'));
+        if (action === 'remove') scheduleCleanup();
         next();
       };
     },

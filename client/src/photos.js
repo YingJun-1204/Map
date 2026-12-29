@@ -27,7 +27,7 @@ export function createPhotoPool({ limit = 160, bytes = 12 * 1024 * 1024, concurr
     entry.controller = new AbortController();
     try {
       const res = await fetch(key, {
-        credentials: 'same-origin', cache: 'no-store', signal: entry.controller.signal,
+        credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([entry.controller.signal, AbortSignal.timeout(30000)]),
         priority: entry.thumbnail ? 'low' : 'high',
       });
       if (active.get(key) !== entry) return;
@@ -40,7 +40,10 @@ export function createPhotoPool({ limit = 160, bytes = 12 * 1024 * 1024, concurr
       for (const img of entry.views) img.src = entry.src;
     } catch {
       // 失败不进入缓存。旧请求的结果不得影响同名的新请求。
-      if (active.get(key) === entry) forget(key);
+      if (active.get(key) === entry) {
+        for (const img of entry.views) img.dispatchEvent?.(new Event('photoerror'));
+        forget(key);
+      }
     } finally {
       entry.controller = null;
     }

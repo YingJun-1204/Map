@@ -46,15 +46,33 @@ async function remove(name) {
     console.warn('[photos] 文件清理未完成，将自动重试');
   } finally { inProgress.delete(name); }
 }
-export async function drainCleanup() {
+async function drainCleanup() {
   const rows = db.prepare('SELECT name FROM photo_cleanup WHERE store=? AND due<=? LIMIT 100').all(storage.id, Date.now());
   for (let i = 0; i < rows.length; i += 4) {
     await Promise.all(rows.slice(i, i + 4).map(({ name }) => remove(name)));
   }
+  return rows.length;
 }
-const retry = () => drainCleanup().catch(() => console.warn('[photos] 清理队列暂不可用'));
-setInterval(retry, 60000).unref();
-retry();
+
+// 删除记录和登记清理任务已在同一事务完成。单个后台消费者限制并发，失败任务由定时器重试。
+let draining = false;
+let requested = false;
+export function scheduleCleanup() {
+  requested = true;
+  if (draining) return;
+  draining = true;
+  setImmediate(async () => {
+    try {
+      do {
+        requested = false;
+        if (await drainCleanup() === 100) requested = true;
+      } while (requested);
+    } catch { console.warn('[photos] 清理队列暂不可用'); }
+    finally { draining = false; }
+  });
+}
+setInterval(scheduleCleanup, 60000).unref();
+scheduleCleanup();
 
 // COS 网络操作必须在 SQLite 写事务外。中途退出时，未提交的对象会在宽限期后清理。
 export async function stagePhotos(files) {

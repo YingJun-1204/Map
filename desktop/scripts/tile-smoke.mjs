@@ -65,6 +65,45 @@ async function launch(offline) {
       assert.ok(info.bytes > 0 && info.bytes <= info.limit);
       console.log(offline ? '离线' : '在线', style, info);
     }
+    if (!offline) {
+      // 无需搜索 Key。用不同册的界面和服务端数据确认切册不重建地图。
+      await wait("document.querySelector('.local-books:enabled')");
+      await evaluate("window.originalMap = document.querySelector('.map-root')._leaflet_id");
+      const click = async selector => {
+        await wait('!!document.querySelector(' + JSON.stringify(selector) + ')');
+        await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+      };
+      const bookAction = async action => {
+        await click('.book-' + action);
+        await wait("!!document.querySelector('.book-edit input')");
+        await evaluate("(()=>{const e=document.querySelector('.book-edit input');e.value='第二册';e.dispatchEvent(new Event('input'))})()");
+        await click('.book-edit button[type=submit]:enabled');
+      };
+      const checkMap = async () => {
+        await wait("!document.querySelector('.book-switch') && !!document.querySelector('.local-books:enabled')");
+        assert.equal(await evaluate("!!window.originalMap && window.originalMap===document.querySelector('.map-root')._leaflet_id"), true);
+      };
+      const select = async index => {
+        await click('.local-books');
+        await wait("!!document.querySelector('.book-switch select')");
+        await evaluate("(()=>{const e=document.querySelector('.book-switch select');e.selectedIndex=" + index + ";e.dispatchEvent(new Event('change'))})()");
+        await checkMap();
+      };
+      await click('.local-books');
+      await bookAction('create');
+      await checkMap();
+      const saved = await evaluate("fetch('/api/footprints',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'第二册标记',lat:30,lng:120})}).then(r=>r.ok)");
+      assert.equal(saved, true);
+      await select(0);
+      assert.equal(await evaluate("document.querySelectorAll('.nav-badge').length"), 0);
+      await select(1);
+      await wait("document.querySelector('.nav-badge')?.textContent === '1'");
+      await click('.local-books');
+      await bookAction('remove');
+      await checkMap();
+      await wait("!document.querySelector('.fp-pin,.cluster-badge,.nav-badge')");
+      console.log('✓ 桌面新建、往返切换与删除复用原地图，足迹独立');
+    }
     if (offline) {
       const miss = await evaluate("fetch('/api/local/tiles/vector/18/100/200').then(r=>r.status)");
       assert.ok([502,503].includes(miss), '未缓存的瓦片不应联网成功');

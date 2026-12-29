@@ -100,7 +100,7 @@ button { -webkit-tap-highlight-color: transparent; }
    ========================================================================== */
 
 .leaflet-container {
-  background: #e9e2d3;
+  background: radial-gradient(ellipse at 50% 40%, #f5f1e8, #e9e2d3 85%);
   font-family: inherit;
   outline: none;
 }
@@ -128,6 +128,16 @@ html.dark .amap-tiles {
   font-size: 12px;
   pointer-events: none;
 }
+.map-notice { pointer-events: auto; white-space: nowrap; }
+.map-notice button { margin-left: 6px; color: var(--accent); font-weight: 600; text-decoration: underline; }
+.read-status {
+  position: fixed; z-index: 810; left: 50%; top: 118px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+  max-width: 92vw; border-radius: 18px; color: var(--ink-2); font-size: 13px;
+}
+.read-status .btn { padding: 4px 10px; white-space: nowrap; }
+.read-status.pending { pointer-events: none; animation: fadeIn .18s .35s backwards; }
+@media (max-width: 900px) { .read-status { top: 145px; } }
 .zoom-slider {
   --zoom-track: 112px;
   position: fixed;
@@ -1226,7 +1236,8 @@ html.dark .cluster-badge { border-color: #2a251e; }
 /* ---------- 足迹详情 ---------- */
 
 .detail-hero { position: relative; height: 232px; flex-shrink: 0; background: var(--paper-2); overflow: hidden; }
-.detail-hero > img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+.detail-hero > .progress-photo { width: 100%; height: 100%; grid-template: 100% / 100%; cursor: zoom-in; }
+.detail-hero .progress-photo img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
 .detail-hero-fallback {
   width: 100%;
   height: 100%;
@@ -1632,6 +1643,7 @@ html.dark .year-bar { background: linear-gradient(to top, #e58a57, #f3b387); }
   animation: fadeIn 0.18s ease;
 }
 .lb-figure { margin: 0; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.lb-figure .progress-photo { min-width: min(220px, 75vw); min-height: 80px; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
 .lb-figure img { max-width: 100%; max-height: calc(100vh - 130px); object-fit: contain; border-radius: 10px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); }
 .lb-figure figcaption { color: rgba(255, 255, 255, 0.86); font-size: 13px; display: flex; gap: 14px; align-items: center; }
 .lb-count { opacity: 0.7; }

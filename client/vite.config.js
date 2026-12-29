@@ -8,7 +8,7 @@ export default defineConfig({
     transformIndexHtml(_html, { bundle }) {
       if (!bundle) return;
       return Object.values(bundle)
-        .filter(chunk => chunk.type === 'chunk' && ['leaflet', 'MapView'].includes(chunk.name))
+        .filter(chunk => chunk.type === 'chunk' && ['leaflet', 'MapView', 'mapTiles'].includes(chunk.name))
         .map(chunk => ({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: '/' + chunk.fileName } }));
     },
   }],

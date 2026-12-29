@@ -257,7 +257,6 @@ function initMap() {
     updateWhenZooming: false,
     keepBuffer: 2,
   });
-  tileLayer.on('tileunload tileabort', ({ tile }) => tile.cancelRetry?.());
   tileLayer.addTo(map);
   markersLayer = L.layerGroup().addTo(map);
   map.on('click', () => {

@@ -18,7 +18,7 @@ import {
   checkEmailSendLimit, createEmailCode, deleteEmailCode, normalizeEmail,
   sendVerificationEmail, verifyEmailCode,
 } from './email.js';
-import { servePhoto, stagePhotos, commitPhotos, finishPhotos, retirePhotos, drainCleanup } from './photos.js';
+import { servePhoto, stagePhotos, commitPhotos, finishPhotos, retirePhotos, scheduleCleanup } from './photos.js';
 import { uploadPhotos, UPLOAD_FIELDS } from './upload.js';
 import { reverseGeocode, searchPlaces, searchProvider, verifyAmapKey } from './search.js';
 import { createRateLimiter, createTtlCache } from './guard.js';
@@ -74,10 +74,10 @@ if (local) {
     online: () => net.isOnline(),
     fetchTile: (url, options) => tileSession.fetch(url, options),
   });
-  app.post('/api/local/book', local.switchBook);
-  app.post('/api/local/books', local.create);
+  app.post('/api/local/book', local.switchBook, sendFootprints);
+  app.post('/api/local/books', local.create, sendFootprints);
   app.patch('/api/local/books/:id', local.rename);
-  app.delete('/api/local/books/:id', (req, res, next) => local.remove(req, res).catch(next));
+  app.delete('/api/local/books/:id', local.remove, sendFootprints);
 } else app.use(web);
 registerAtlas(app, db, local, requireBook);
 
@@ -586,7 +586,7 @@ function sendFootprints(req, res) {
     if (!byFootprint.has(p.footprint_id)) byFootprint.set(p.footprint_id, []);
     byFootprint.get(p.footprint_id).push(p);
   }
-  res.json({ bookState: req.books, footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
+  res.json({ bookState: local ? local.state() : req.books, footprints: rows.map((row) => serializeFootprint(row, byFootprint.get(row.id) || [])) });
 }
 
 app.get('/api/footprints', requireBook, sendFootprints);
@@ -712,7 +712,7 @@ app.put('/api/footprints/:id', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), 
       throw err;
     }
 
-    if (toDelete.length) await drainCleanup();
+    if (toDelete.length) scheduleCleanup();
     res.json({ footprint: getFootprintForUser(id, req), storage: storagePayload(req.user.id) });
   } finally {
     await finishPhotos(incoming, committed);
@@ -785,7 +785,7 @@ app.delete('/api/footprints/:id', requireBook, asyncRoute(async (req, res) => {
     db.exec('ROLLBACK');
     throw err;
   }
-  await drainCleanup();
+  scheduleCleanup();
   res.json({ ok: true, storage: storagePayload(req.user.id) });
 }));
 

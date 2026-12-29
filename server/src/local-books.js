@@ -1,4 +1,4 @@
-import { retirePhotos, drainCleanup } from './photos.js';
+import { retirePhotos, scheduleCleanup } from './photos.js';
 
 // 沿用旧库的外键。每本足迹册保留原 user_id，切换时只改偏好，不移动照片或足迹。
 export function openLocalBooks(db) {
@@ -30,6 +30,12 @@ export function openLocalBooks(db) {
     return { books, current, ...counts };
   }
 
+  // 在同一次请求中返回切换后的册信息和足迹，避免客户端重新加载地图。
+  function opened(req, next) {
+    req.user = current;
+    next();
+  }
+
   function nameOf(req, res) {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!name || Array.from(name).length > 32 || /[\x00-\x1f]/.test(name)) {
@@ -45,7 +51,7 @@ export function openLocalBooks(db) {
 
   return {
     state,
-    create(req, res) {
+    create(req, res, next) {
       const name = nameOf(req, res);
       if (!name) return;
       const result = db.prepare("INSERT INTO users (username,password_hash,created_at) VALUES (?, '', ?)")
@@ -53,7 +59,8 @@ export function openLocalBooks(db) {
       const book = { id: Number(result.lastInsertRowid), name };
       books.push(book);
       select(book);
-      res.status(201).json(state());
+      res.status(201);
+      opened(req, next);
     },
     rename(req, res) {
       if (Number(req.params.id) !== current.id) return res.status(409).json({ error: '足迹册已切换' });
@@ -63,7 +70,7 @@ export function openLocalBooks(db) {
       current.name = name;
       res.json(state());
     },
-    async remove(req, res) {
+    remove(req, res, nextHandler) {
       if (books.length <= 1) return res.status(409).json({ error: '至少保留一本足迹册' });
       const { footprints, photos } = state();
       if (Number(req.params.id) !== current.id || req.body?.name !== current.name ||
@@ -85,14 +92,14 @@ export function openLocalBooks(db) {
       }
       books.splice(index, 1);
       current = next;
-      await drainCleanup();
-      res.json(state());
+      scheduleCleanup();
+      opened(req, nextHandler);
     },
-    switchBook(req, res) {
+    switchBook(req, res, next) {
       const book = find(req.body?.id);
       if (!book) return res.status(400).json({ error: '找不到本地足迹册' });
       select(book);
-      res.json({ ok: true });
+      opened(req, next);
     },
     requireBook(req, res, next) {
       // 切换时仍在途的写入不能落入另一本册子。

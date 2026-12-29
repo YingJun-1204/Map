@@ -75,13 +75,19 @@ function resetBookView() {
   ui.lightbox = ui.form = null;
   ui.route = ui.stats = ui.album = addMode.value = menuOpen.value = false;
   clearFilters();
-  if (!isDemo.value) setPhotoOwner(user.value.id, expireSession);
+  mapRef.value?.stopRoutePlayback();
+  if (desktop) ui.timeline = false;
+  routeItemBusy.value = null;
+  storage.value = null;
+  listPhase.value = 'ready';
+  if (!desktop && !isDemo.value) setPhotoOwner(user.value.id, expireSession);
 }
 
 async function manageBook(action, payload) {
-  if (switchingBook.value || !webBookState.value) return;
+  const state = desktop ? config.value.localBooks : webBookState.value;
+  if (!state || !bookReady.value) return;
   const epoch = sessionEpoch;
-  const id = webBookState.value.current.id;
+  const id = state.current.id;
   switchingBook.value = true;
   try {
     const operations = {
@@ -95,13 +101,19 @@ async function manageBook(action, payload) {
       : await operations[action]();
     if (epoch !== sessionEpoch) return;
     if (isDemo.value && action === 'remove') demoMarks.delete(id);
-    useWebBook(result.bookState);
+    if (desktop) {
+      // 切册响应包含同一时刻的册信息和列表，无需重建页面或底图。
+      const books = action === 'rename' ? result : result.bookState;
+      config.value.localBooks = books;
+      user.value = books.current;
+      api.useBook(books.current.id);
+    } else useWebBook(result.bookState);
     if (action !== 'rename') {
       resetBookView();
       footprints.value = result.footprints;
       if (!isDemo.value) void loadStorage();
     }
-    if (!isDemo.value && action !== 'switch') {
+    if (!desktop && !isDemo.value && action !== 'switch') {
       sessionChannel?.postMessage({ type: 'books', owner: user.value.id, action, id });
     }
     toast(action === 'rename' ? '足迹册已重命名' : '已打开「' + result.bookState.current.name + '」', 'success');
@@ -115,22 +127,9 @@ async function manageBook(action, payload) {
 }
 
 async function switchBook(id) {
-  if (!desktop) {
-    if (id === webBookState.value?.current.id) return;
-    try { await manageBook('switch', { id }); }
-    catch (err) { toast(err.message || '切换足迹册失败', 'error'); }
-    return;
-  }
-  if (switchingBook.value || id === user.value?.id) return;
-  switchingBook.value = true;
-  try {
-    await api.switchBook(id);
-    // 重新读取整本足迹册，避免旧地图、筛选条件和预览混入新足迹。
-    reload();
-  } catch (e) {
-    switchingBook.value = false;
-    toast(e.message || '切换足迹册失败', 'error');
-  }
+  if (id === atlasBookId.value || !bookReady.value) return;
+  try { await manageBook('switch', { id }); }
+  catch (err) { toast(err.message || '切换足迹册失败', 'error'); }
 }
 const isDemo = computed(() => user.value?.demo === true);
 const booting = ref(true);
@@ -159,7 +158,11 @@ function syncLogout(event) {
     expireSession();
   }
 }
-const startup = Promise.all([desktop || pendingLogout.value ? null : api.me().catch(() => null), api.config().catch(() => null)]);
+const sessionFailed = ref(false);
+const configFailed = ref(false);
+const listPhase = ref('idle');
+const bookReady = computed(() => !!user.value && listPhase.value === 'ready' && !switchingBook.value);
+let listVersion = 0;
 const config = ref({
   searchProvider: 'photon',
   hasAmap: false,
@@ -222,6 +225,7 @@ watch(() => user.value?.id, (id) => {
   const owner = !desktop && !isDemo.value ? id : null;
   setPhotoOwner(owner, expireSession);
   if (id == null) {
+    listPhase.value = 'idle';
     if (!desktop) useWebBook(null);
     demoMarks = new Map();
     demoBooks?.dispose();
@@ -545,24 +549,22 @@ const addHint = computed(() => {
 });
 
 async function loadFootprints() {
-  if (!user.value) {
-    footprints.value = [];
-    storage.value = null;
-    return;
-  }
+  if (!user.value || isDemo.value) return;
   const epoch = sessionEpoch;
+  const version = ++listVersion;
+  const stale = () => epoch !== sessionEpoch || version !== listVersion;
+  listPhase.value = 'loading';
   try {
     const data = await api.listFootprints();
-    if (epoch !== sessionEpoch) return; // 请求期间已登出或切换账号，丢弃过期结果
+    if (stale()) return;
+    if (!Array.isArray(data.footprints) || (!desktop && !data.bookState?.current)) throw new Error('足迹响应不完整');
     if (!desktop) useWebBook(data.bookState);
-    footprints.value = data.footprints || []; // 接口已按日期、id 倒序返回
+    footprints.value = data.footprints;
+    listPhase.value = 'ready';
   } catch (e) {
-    if (epoch !== sessionEpoch) return;
-    if (e.status === 401) {
-      expireSession();
-    } else {
-      toast(e.message || '加载足迹失败', 'error');
-    }
+    if (stale()) return;
+    if (e.status === 401 && !desktop) return expireSession();
+    listPhase.value = 'failed';
   }
 }
 
@@ -588,8 +590,8 @@ async function loadStorage() {
 /* ------------------------------ auth ------------------------------ */
 
 function requireAuth() {
-  if (user.value) return true;
-  if (desktop || booting.value) return false;
+  if (user.value) return bookReady.value;
+  if (desktop || booting.value || sessionFailed.value) return false;
   ui.authMode = 'login';
   authError.value = '';
   ui.auth = true;
@@ -637,6 +639,7 @@ async function submitAuth({ mode, identifier, email, code, password, newPassword
     ui.auth = false;
     if (isDemo.value) {
       storage.value = null;
+      listPhase.value = 'ready';
       demoBooks = createDemoBooks();
       useWebBook(demoBooks.state());
       footprints.value = res.footprints.sort(newestFirst);
@@ -1187,6 +1190,47 @@ function restorePage(event) {
   }
 }
 
+async function loadConfig() {
+  configFailed.value = false;
+  try {
+    const cfg = await api.config();
+    if (desktop && !cfg.localBooks?.current) throw new Error('本地册信息缺失');
+    config.value = { ...config.value, ...cfg };
+    return cfg;
+  } catch {
+    configFailed.value = true;
+    return null;
+  }
+}
+
+// 网页的身份确认与公共配置互不阻塞。本地版先确定册号，后续请求都携带该册号。
+async function startSession() {
+  const epoch = sessionEpoch;
+  booting.value = true;
+  sessionFailed.value = false;
+  try {
+    if (desktop) {
+      const cfg = await loadConfig();
+      if (!cfg) throw new Error('本地册信息不可用');
+      user.value = cfg.localBooks.current;
+      api.useBook(user.value.id);
+    } else if (!pendingLogout.value) {
+      const me = await api.me();
+      if (epoch !== sessionEpoch || pendingLogout.value) return;
+      if (!Object.hasOwn(me, 'user')) throw new Error('身份响应不完整');
+      user.value = me.user;
+    }
+    if (user.value) {
+      void loadFootprints();
+      void loadStorage();
+    }
+  } catch {
+    sessionFailed.value = epoch === sessionEpoch;
+  } finally {
+    booting.value = false;
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('pageshow', restorePage);
   if (!desktop) {
@@ -1197,18 +1241,8 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey);
   initUpdates();
   initClosePrompt();
-  const epoch = sessionEpoch;
-  const [meRes, cfg] = await startup;
-  if (desktop && cfg?.localBooks?.current) {
-    user.value = cfg.localBooks.current;
-    api.useBook(user.value.id);
-  } else if (!pendingLogout.value && epoch === sessionEpoch && meRes?.user) user.value = meRes.user;
-  if (cfg) config.value = { ...config.value, ...cfg };
-  if (user.value) {
-    void loadStorage();
-    await loadFootprints();
-  }
-  booting.value = false;
+  if (!desktop) void loadConfig();
+  await startSession();
   // 本地版未填写自己的高德 Key：只在第一次启动时提醒一次（之后记在 preferences.json）
   if (config.value.keySettingsEnabled && config.value.usingDefaultKey) {
     const prefs = window.manjiDesktop?.prefs;
@@ -1277,16 +1311,16 @@ onBeforeUnmount(() => {
 
     <!-- 右上操作 -->
     <nav class="top-actions glass">
-      <button type="button" class="nav-btn" :class="{ active: ui.timeline }" :disabled="!user" title="足迹册" @click="toggleTimeline">
+      <button type="button" class="nav-btn" :class="{ active: ui.timeline }" :disabled="!bookReady" title="足迹册" @click="toggleTimeline">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
         <span>足迹册</span>
         <em v-if="user && footprints.length" class="nav-badge">{{ footprints.length }}</em>
       </button>
-      <button type="button" class="nav-btn" :disabled="!user" title="旅行统计" @click="openStats">
+      <button type="button" class="nav-btn" :disabled="!bookReady" title="旅行统计" @click="openStats">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
         <span>统计</span>
       </button>
-      <button type="button" class="nav-btn album-entry" :disabled="!user" title="相册落痕：从照片的拍摄地点自动生成足迹" @click="openAlbumImport">
+      <button type="button" class="nav-btn album-entry" :disabled="!bookReady" title="相册落痕：从照片的拍摄地点自动生成足迹" @click="openAlbumImport">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="5" width="17.2" height="14" rx="3" /><circle cx="8.7" cy="9.7" r="1.35" /><path d="m4.2 16.2 4.5-4 3.2 2.7 2.9-2.4 5.2 4.4" /></svg>
         <span>相册</span>
       </button>
@@ -1308,16 +1342,15 @@ onBeforeUnmount(() => {
       </button>
 
       <template v-if="user">
-        <button v-if="desktop" class="nav-icon local-books" type="button" title="本地足迹册与存储空间" aria-label="本地足迹册与存储空间" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+        <button v-if="desktop" class="nav-icon local-books" :disabled="!bookReady" type="button" title="本地足迹册与存储空间" aria-label="本地足迹册与存储空间" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 3v14m3-9h4"/></svg>
         </button>
         <button v-else type="button" class="avatar-btn" :class="{ 'demo-avatar': isDemo }" :title="isDemo ? '体验账号 demo' : user.username" @click="menuOpen = !menuOpen">{{ isDemo ? '体验中' : user.username.slice(0, 1).toUpperCase() }}</button>
         <transition name="drop">
           <div v-if="menuOpen" class="user-menu" :class="{ 'books-menu': desktop }">
             <div class="um-name">{{ desktop ? '本地足迹册' : user.username }}</div>
-            <BookMenu v-if="desktop" :state="config.localBooks" :count="footprints.length"
-              :photos="storage?.photoCount" :switching="switchingBook" @switch="switchBook"
-              @renamed="config.localBooks = $event; user = $event.current" />
+            <BookMenu v-if="desktop" local :state="config.localBooks" :count="footprints.length"
+              :photos="bookPhotos" :switching="switchingBook" :manage="manageBook" @switch="switchBook" />
             <div v-else-if="user.email && user.email !== user.username" class="um-email">{{ user.email }}</div>
             <div v-if="isDemo" class="um-sub">体验数据只在当前页面可见，刷新或退出后清空。</div>
             <div v-else-if="!desktop" class="um-sub">已登录 · 足迹云端同步</div>
@@ -1344,7 +1377,7 @@ onBeforeUnmount(() => {
         </transition>
         <div v-if="menuOpen" class="menu-backdrop" @click="menuOpen = false"></div>
       </template>
-      <button v-else-if="!desktop && !booting" type="button" class="btn primary nav-login" @click="openAuth('login')">登录 / 注册</button>
+      <button v-else-if="!desktop && !booting && !sessionFailed" type="button" class="btn primary nav-login" @click="openAuth('login')">登录 / 注册</button>
     </nav>
 
     <!-- 筛选提示 -->
@@ -1427,19 +1460,26 @@ onBeforeUnmount(() => {
       <button type="button" class="round-btn" :disabled="!mapRef" title="定位到我" @click="onLocate">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
       </button>
-      <button type="button" class="fab" :class="{ active: addMode }" :title="addMode ? '取消添加 (Esc)' : '添加足迹'" @click="toggleAddMode">
+      <button type="button" class="fab" :disabled="booting || sessionFailed || (!!user && !bookReady)" :class="{ active: addMode }" :title="addMode ? '取消添加 (Esc)' : '添加足迹'" @click="toggleAddMode">
         <svg v-if="!addMode" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
         <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
       </button>
     </div>
 
+    <div v-if="booting || listPhase === 'loading' || switchingBook" class="read-status glass pending" role="status">
+      {{ switchingBook ? '正在更新足迹册…' : booting ? '正在打开漫迹…' : '正在读取足迹…' }}
+    </div>
+    <div v-else-if="sessionFailed || listPhase === 'failed'" class="read-status glass" role="alert">
+      {{ sessionFailed ? (desktop ? '未能打开本地足迹册' : '未能确认登录状态') : '足迹读取失败' }}
+      <button class="btn ghost" type="button" @click="sessionFailed ? startSession() : loadFootprints()">重新加载</button>
+    </div>
+    <div v-else-if="!desktop && configFailed" class="read-status glass" role="status">
+      部分功能暂不可用 <button class="btn ghost" type="button" @click="loadConfig">重试</button>
+    </div>
+
     <!-- 新手引导 / 空状态 -->
-    <div v-if="!booting && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route && !ui.album" class="onboarding-wrap">
-      <div v-if="desktop && !user" class="onboarding glass">
-        <h2 class="serif">未能打开本地足迹册</h2>
-        <button type="button" class="btn primary" @click="reload">重新加载</button>
-      </div>
-      <div v-else-if="!user" class="onboarding glass">
+    <div v-if="!booting && !sessionFailed && (!user || bookReady) && !addMode && !selected && !ui.form && !ui.stats && !ui.auth && !ui.security && !ui.route && !ui.album" class="onboarding-wrap">
+      <div v-if="!user" class="onboarding glass">
         <div class="ob-kicker serif">TRAVEL ATLAS</div>
         <h2 class="serif">把每一段旅程，钉在地图上</h2>
         <p>搜索地点、点亮足迹、上传照片、写下故事。登录后，你的足迹和照片只属于你自己。</p>

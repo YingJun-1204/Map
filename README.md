@@ -332,8 +332,8 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 
 - 双击即用，无需安装 Node / 数据库 / 浏览器；所有足迹与照片保存在本机
 - 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
-- 桌面版自动缓存浏览过的标准地图与卫星图，支持离线重启查看。缓存上限 256 MB，可在设置中清空。新区域、新缩放级别和搜索仍需联网。网页版继续使用浏览器的正常缓存。
-- 产物：`desktop/release/Manji-1.1.5-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
+- 桌面版自动缓存浏览过的标准地图与卫星图，支持离线重启查看。缓存上限 256 MB，可在设置中清空。新区域、新缩放级别和搜索仍需联网。网页版沿用浏览器缓存策略，在同一地图图层中短时复用已显示的瓦片。
+- 产物：`desktop/release/Manji-1.1.6-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
 - 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
 
 ## 已知限制与后续可以做的

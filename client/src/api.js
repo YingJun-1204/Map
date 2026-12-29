@@ -1,6 +1,7 @@
 async function parseResponse(res) {
   const type = res.headers.get('content-type') || '';
-  const data = type.includes('application/json') ? await res.json().catch(() => ({})) : {};
+  if (res.ok && !type.includes('application/json')) throw new Error('服务返回异常，请重试');
+  const data = type.includes('application/json') ? await res.json() : {};
   if (!res.ok) {
     const err = new Error(data.error || `请求失败（${res.status}）`);
     err.status = res.status;
@@ -26,14 +27,18 @@ async function request(path, { method = 'GET', body, book = bookId, signal } = {
   try {
     res = await fetch(path, opts);
   } catch {
+    if (signal?.aborted) throw new Error('请求超时，请重试');
     throw new Error('网络连接失败，请确认后端服务已启动');
   }
   return parseResponse(res);
 }
 
+// 只给启动读取设置时限，写操作不自动重发。
+const read = (path, ms = 8000) => request(path, { signal: AbortSignal.timeout(ms) });
+
 export const api = {
-  config: () => request('/api/config'),
-  me: () => request('/api/auth/me'),
+  config: () => read('/api/config'),
+  me: () => read('/api/auth/me'),
   login: (identifier, password) => request('/api/auth/login', { method: 'POST', body: { username: identifier, password } }),
   registerCode: (email) => request('/api/auth/register-code', { method: 'POST', body: { email } }),
   register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
@@ -47,12 +52,12 @@ export const api = {
   deleteBook: (id, confirmation) => request(`${bookPath}s/${id}`, { method: 'DELETE', body: confirmation }),
   switchBook: (id) => request(bookPath, { method: 'POST', body: { id } }),
   logout: sessionId => request('/api/auth/logout', { method: 'POST', body: { sessionId }, signal: AbortSignal.timeout(8000) }),
-  storage: () => request('/api/account/storage'),
+  storage: () => read('/api/account/storage'),
   accountSecurity: () => request('/api/account/security'),
   changePassword: (currentPassword, newPassword) => request('/api/account/password', { method: 'POST', body: { currentPassword, newPassword } }),
   bindEmailCode: (email) => request('/api/account/email-code', { method: 'POST', body: { email } }),
   bindEmail: (email, code) => request('/api/account/email', { method: 'POST', body: { email, code } }),
-  listFootprints: () => request('/api/footprints'),
+  listFootprints: () => read('/api/footprints', 15000),
   createFootprint: (formData) => request('/api/footprints', { method: 'POST', body: formData }),
   updateFootprint: (id, formData) => request(`/api/footprints/${id}`, { method: 'PUT', body: formData }),
   setFootprintRoute: (id, inRoute, revision) => request(`/api/footprints/${id}/route`, { method: 'PATCH', body: { inRoute, revision } }),

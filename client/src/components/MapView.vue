@@ -27,7 +27,9 @@ const el = ref(null);
 const desktop = window.manjiDesktop?.isDesktop === true;
 const offline = ref(desktop && !navigator.onLine);
 function updateNetwork() { offline.value = !navigator.onLine; }
-const zoomLevel = ref(4.6);
+const mapNotice = ref('');
+const initialZoom = window.innerWidth >= 1280 && window.innerHeight >= 760 ? 4.75 : 4.5;
+const zoomLevel = ref(initialZoom);
 const zoomPercent = computed(() => {
   const pct = ((zoomLevel.value - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
   return `${Math.min(100, Math.max(0, pct))}%`;
@@ -69,10 +71,14 @@ function setTiles(style) {
       updateWhenZooming: false,
       keepBuffer: 3,
     });
-    tileLayers[key].on('tileunload tileabort', ({ tile }) => tile.cancelRetry?.());
+    tileLayers[key].on('mapstatus', ({ message }) => { mapNotice.value = message; });
     tileLayers[key].once('tileload', () => emit('map-ready'));
   }
   if (!map.hasLayer(tileLayers[key])) tileLayers[key].addTo(map);
+}
+
+function retryTiles() {
+  tileLayers[props.mapStyle]?.retryMissing();
 }
 
 /* ---------------------------- markers ---------------------------- */
@@ -474,7 +480,7 @@ onMounted(() => {
   }
   map = L.map(el.value, {
     center: [35.2, 105.5],
-    zoom: 4.6,
+    zoom: initialZoom,
     minZoom: MIN_ZOOM,
     maxZoom: MAX_ZOOM,
     zoomSnap: 0.25,
@@ -557,6 +563,9 @@ defineExpose({ routeReady, locateUser, toggleRoutePlayback, stopRoutePlayback })
 <template>
   <div ref="el" class="map-root" :class="{ 'is-adding': addMode }"></div>
   <div v-if="offline" class="offline-map-note glass" role="status">已离线 · 仅显示缓存的地图区域和缩放级别</div>
+  <div v-else-if="mapNotice" class="offline-map-note map-notice glass" role="status">
+    {{ mapNotice }} <button type="button" @click="retryTiles">重试</button>
+  </div>
   <div class="zoom-slider glass" role="group" aria-label="地图缩放">
     <button type="button" class="zoom-step" title="放大" aria-label="放大" :disabled="zoomLevel >= MAX_ZOOM" @click="zoomBy(0.5)">+</button>
     <div class="zoom-track">

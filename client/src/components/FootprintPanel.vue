@@ -1,5 +1,6 @@
 <script setup>
-import { previewUrl, vOriginal, vThumbnail } from '../photos.js';
+import ProgressivePhoto from './ProgressivePhoto.vue';
+import { previewUrl, vThumbnail } from '../photos.js';
 import { computed, ref, watch } from 'vue';
 import { categoryMeta, formatDate, locationLine } from '../utils.js';
 
@@ -23,7 +24,7 @@ watch(() => props.footprint?.id, () => { confirming.value = false; });
   <transition name="slide-right" appear>
     <aside v-if="footprint" class="panel detail-panel" :aria-label="footprint.title">
       <div class="detail-hero" :class="{ 'no-photo': !cover }">
-        <img v-if="cover" v-original="cover" :alt="footprint.title" title="查看大图" decoding="async" @click="emit('photo', 0)" />
+        <ProgressivePhoto v-if="cover" :key="cover" :photo="footprint.photos[0]" :alt="footprint.title" title="查看大图" @click="emit('photo', 0)" />
         <div v-else class="detail-hero-fallback" :style="{ background: meta.color }"><span>{{ meta.emoji }}</span></div>
         <div class="detail-hero-shade"></div>
         <button type="button" class="icon-btn detail-close" title="关闭" @click="emit('close')">
