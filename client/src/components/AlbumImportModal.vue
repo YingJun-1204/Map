@@ -475,7 +475,7 @@ function editableCluster(c, idx) {
 let cancelParse;
 async function readAlbum(files, run) {
   const progress = done => { if (!disposed && run === parseRun) analyzingDone.value = done; };
-  if (window.Worker) {
+  if (window.Worker && !window.manjiDesktop?.exif) {
     let worker;
     try {
       worker = new Worker(new URL('../album.worker.js', import.meta.url), { type: 'module' });

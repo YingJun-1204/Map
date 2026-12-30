@@ -2,6 +2,7 @@
 // 约定：每一站的 routeMode 描述「从上一站抵达这一站」的交通方式；
 // 第一站没有来路，其 routeMode 不参与绘制。
 
+import { geo } from './geo.ts';
 const EARTH_RADIUS_KM = 6371.0088;
 const rad = (deg) => deg * Math.PI / 180;
 const deg = (r) => r * 180 / Math.PI;
@@ -37,6 +38,7 @@ export function normalizeRouteMode(value) {
 }
 
 export function haversineKm(a, b) {
+  if (geo.distance) return geo.distance(a.lat, a.lng, b.lat, b.lng);
   const la1 = rad(a.lat), lo1 = rad(a.lng), la2 = rad(b.lat), lo2 = rad(b.lng);
   const dLa = la2 - la1;
   const dLo = lo2 - lo1;

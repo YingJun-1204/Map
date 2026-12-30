@@ -10,7 +10,7 @@
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
 
 - 开发与验证在 [MapAdv](https://github.com/YingJun-1204/MapAdv) 进行。确认发布后才将已验证的改动同步到[正式仓 Map](https://github.com/YingJun-1204/Map)，再按确认范围部署网页版、发布安装包和更新官网自动更新源。
-- 桌面安装包发布：<https://github.com/YingJun-1204/Map/releases>
+- [下载漫迹 2 · Windows x64](https://map.yingzhengyu.cn/download/manji/tauri/Manji-2.0.0-Setup.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
 - 在线体验：<https://map.yingzhengyu.cn>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)（逐版本记录新增、改进与修复）
 
@@ -326,15 +326,15 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 3. 暂停写入，再次同步并执行 `node server/scripts/migrate-photos.mjs --verify`。确认通过后启用 `PHOTO_STORAGE=cos` 并重启。单次上传先写临时文件，远端写入完成后再提交 SQLite。删除任务与数据库变更同时提交，未完成的任务按存储位置在 `photo_cleanup` 中排队重试。
 4. 回滚存储时暂停写入，保留当前 SQLite，带原 COS 配置执行 `node server/scripts/migrate-photos.mjs --to-local` 补齐新增照片。验证通过后改回 `PHOTO_STORAGE=local` 并重启。访问控制在两种模式都生效。恢复失败时保留当前配置和备份，避免用旧快照覆盖新记录。
 
-## 桌面本地版（Electron）
+## Windows 桌面版
 
-想让数据只存在自己电脑上、不经过服务器时，可用 Windows 本地版：入口在 `desktop/`，详见 [desktop/README.md](desktop/README.md)。
+[下载漫迹 2.0.0](https://github.com/YingJun-1204/Map/releases/tag/v2.0.0) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
 
-- 双击即用，无需安装 Node / 数据库 / 浏览器；所有足迹与照片保存在本机
-- 数据保存在 `%APPDATA%\Manji\`（`data\travel.db` 数据库 + `uploads\` 照片）
-- 桌面版自动缓存浏览过的标准地图与卫星图，支持离线重启查看。缓存上限 256 MB，可在设置中清空。新区域、新缩放级别和搜索仍需联网。网页版沿用浏览器缓存策略，在同一地图图层中短时复用已显示的瓦片。
-- 产物：`desktop/release/Manji-1.1.6-Setup.exe`（NSIS 安装版，只提供安装版，不提供便携版）
-- 与网页版共用同一份 `server/src` 与前端构建产物，由 `desktop/scripts/sync.mjs` 同步
+Windows x64 使用 Tauri 2、Rust、SQLite 与系统 WebView2，和网页版共用 Vue 3 界面。免登录，足迹和照片保存在本机。浏览过的地图可离线查看，缓存上限 256 MiB。未缓存区域和地点搜索需要联网。
+
+**从 1.1.6 升级**时，请先从托盘退出旧版，保留旧版及数据，预留一份数据副本的磁盘空间，手动安装并打开「漫迹 2」。首次启动会从 %APPDATA%\Manji 复制数据到 %APPDATA%\cn.yingzhengyu.manji\library。后续更新由 2.x 独立检查和验签。网页账号和预览版数据独立。
+
+如需回退，退出「漫迹 2」后打开[旧版 1.1.6](https://github.com/YingJun-1204/Map/releases/tag/v1.1.6)。两版分别保存记录，旧版只能看到迁移前的内容。卸载前请退出应用并备份整个 library 目录，保留新记录时不要勾选删除应用数据。旧版源码保留在 [desktop/](desktop/README.md)。
 
 ## 已知限制与后续可以做的
 

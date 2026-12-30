@@ -2,6 +2,8 @@
 import { bindPhoto, previewUrl, unbindPhoto } from '../photos.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import L from 'leaflet';
+import { mountLargeMarkers } from '../largeMarkers.js';
+import { FIRST, LAST, RADIUS } from '../clusterIndex.js';
 import { MapTiles } from '../mapTiles.js';
 import 'leaflet.markercluster';
 import { categoryMeta, escapeHtml, wgs84ToGcj02 } from '../utils.js';
@@ -20,7 +22,7 @@ const props = defineProps({
 
 const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change', 'effect-error']);
 
-const MIN_ZOOM = 3;
+const MIN_ZOOM = FIRST;
 const MAX_ZOOM = 18;
 
 const el = ref(null);
@@ -83,23 +85,100 @@ function retryTiles() {
 
 /* ---------------------------- markers ---------------------------- */
 
+// 无照片时同分类的图标配置完全一致。Leaflet 为每个标记创建独立 DOM。
+const dotIcons = new Map();
 function iconFor(fp, selected = fp.id === props.selectedId) {
   const meta = categoryMeta(fp.category);
   const first = fp.photos?.[0];
   const photo = previewUrl(first);
+  const key = meta.color + meta.emoji + Number(selected);
+  if (!photo && dotIcons.has(key)) return dotIcons.get(key);
   const inner = photo
     ? `<div class="fp-pin-photo"><img alt="" draggable="false" decoding="async" /></div>`
     : `<div class="fp-pin-dot" style="background:${meta.color}"><span>${meta.emoji}</span></div>`;
   const html = `<div class="fp-pin ${photo ? 'has-photo' : 'no-photo'}${selected ? ' is-selected' : ''}" style="--pin-color:${meta.color}">${inner}<div class="fp-pin-tip"></div></div>`;
-  return L.divIcon({ className: 'fp-marker', html, iconSize: [48, 56], iconAnchor: [24, 54] });
+  const icon = L.divIcon({ className: 'fp-marker', html, iconSize: [48, 56], iconAnchor: [24, 54] });
+  if (!photo) dotIcons.set(key, icon);
+  return icon;
 }
 
 const sigOf = (fp) => `${fp.lat},${fp.lng}|${fp.category}|${previewUrl(fp.photos?.[0])}`;
 
+// 大册分批挂载，切册、筛选或卸载时取消旧队列。尚未挂载的点不写入增量索引。
+let markerFrame = 0;
+function attachMarker(fp) {
+  const marker = L.marker([fp.lat, fp.lng], {
+    icon: iconFor(fp),
+    riseOnHover: true,
+    zIndexOffset: fp.id === props.selectedId ? 1000 : 0,
+  });
+  const id = fp.id;
+  marker.on('click', () => emit('select', id));
+  const url = previewUrl(fp.photos?.[0]);
+  if (url) {
+    let image;
+    marker.on('add', () => {
+      image = marker.getElement()?.querySelector('.fp-pin-photo img');
+      if (image) bindPhoto(image, url);
+    });
+    marker.on('remove', () => {
+      if (image) unbindPhoto(image);
+      image = null;
+    });
+  }
+  markers.set(fp.id, marker);
+  fpById.set(fp.id, fp);
+  markerSig.set(fp.id, sigOf(fp));
+  return marker;
+}
+
+function clusterIcon(count) {
+  return L.divIcon({
+    className: 'cluster-wrap',
+    html: `<div class="cluster-badge"><span>${count}</span></div>`,
+    iconSize: [44, 44],
+  });
+}
+
+function forgetMarker(id) {
+  markers.delete(id);
+  markerSig.delete(id);
+  fpById.delete(id);
+}
+
+let disposeLarge;
+let workerFailed = false;
+
 /** 增量同步标记：只为新增 / 内容有变化的足迹创建标记，其余保留原实例 */
 function syncMarkers() {
-  if (!clusterGroup) return;
+  if (!map || !clusterGroup) return;
+  cancelAnimationFrame(initialFrame);
+  cancelAnimationFrame(markerFrame);
+  disposeLarge?.();
+  disposeLarge = null;
   const previewId = props.tempPin?.footprintId ?? null; // 新建足迹预览期间由预览标记代替原标记，避免重叠
+  if (props.footprints.length >= 1500 && !workerFailed && window.Worker) {
+    // 清掉上一册的真实标记。大册只对视口中的单点创建同款标记及照片绑定。
+    if (markers.size) {
+      clusterGroup.clearLayers();
+      markers.clear();
+      markerSig.clear();
+      fpById.clear();
+    }
+    const points = props.footprints.filter(fp =>
+      fp.id !== previewId && Number.isFinite(fp.lat) && Number.isFinite(fp.lng));
+    el.value.dataset.markerCount = '0';
+    disposeLarge = mountLargeMarkers({
+      map, points, spider: clusterGroup, pin: attachMarker, forget: forgetMarker, clusterIcon,
+      ready(count) { el.value.dataset.markerCount = String(count); },
+      fallback() {
+        workerFailed = true;
+        disposeLarge = null;
+        syncMarkers();
+      },
+    });
+    return;
+  }
   const nextIds = new Set();
   const toAdd = [];
   const toRemove = [];
@@ -108,33 +187,18 @@ function syncMarkers() {
     if (fp.id === previewId) continue;
     nextIds.add(fp.id);
     if (fpById.get(fp.id) === fp) continue;
-    fpById.set(fp.id, fp);
-    const sig = sigOf(fp);
-    if (markerSig.get(fp.id) === sig && markers.has(fp.id)) continue;
-    const old = markers.get(fp.id);
-    if (old) toRemove.push(old);
-    const marker = L.marker([fp.lat, fp.lng], {
-      icon: iconFor(fp),
-      riseOnHover: true,
-      zIndexOffset: fp.id === props.selectedId ? 1000 : 0,
-    });
-    const id = fp.id;
-    marker.on('click', () => emit('select', id));
-    const url = previewUrl(fp.photos?.[0]);
-    if (url) {
-      let image;
-      marker.on('add', () => {
-        image = marker.getElement()?.querySelector('.fp-pin-photo img');
-        if (image) bindPhoto(image, url);
-      });
-      marker.on('remove', () => {
-        if (image) unbindPhoto(image);
-        image = null;
-      });
+    if (markerSig.get(fp.id) === sigOf(fp) && markers.has(fp.id)) {
+      fpById.set(fp.id, fp);
+      continue;
     }
-    markers.set(fp.id, marker);
-    markerSig.set(fp.id, sig);
-    toAdd.push(marker);
+    const old = markers.get(fp.id);
+    if (old) {
+      toRemove.push(old);
+      markers.delete(fp.id);
+      markerSig.delete(fp.id);
+      fpById.delete(fp.id);
+    }
+    toAdd.push(fp);
   }
   for (const [id, marker] of markers) {
     if (nextIds.has(id)) continue;
@@ -144,7 +208,18 @@ function syncMarkers() {
     fpById.delete(id);
   }
   if (toRemove.length) clusterGroup.removeLayers(toRemove);
-  if (toAdd.length) clusterGroup.addLayers(toAdd);
+  let offset = 0;
+  // addLayers 每次会重算聚类边界，大册限制为约 8 批，单批最多 1600 个。
+  const batchSize = Math.max(1200, Math.min(1600, Math.ceil(toAdd.length / 8)));
+  function append() {
+    if (!map || !el.value) return;
+    const batch = toAdd.slice(offset, offset + batchSize);
+    if (batch.length) clusterGroup.addLayers(batch.map(attachMarker), true);
+    offset += batch.length;
+    el.value.dataset.markerCount = String(markers.size);
+    if (offset < toAdd.length) markerFrame = requestAnimationFrame(append);
+  }
+  append();
 }
 
 function updateSelection() {
@@ -502,16 +577,9 @@ onMounted(() => {
   clusterGroup = L.markerClusterGroup({
     showCoverageOnHover: false,
     spiderfyOnMaxZoom: true,
-    disableClusteringAtZoom: 14,
-    maxClusterRadius: 46,
-    iconCreateFunction(cluster) {
-      const count = cluster.getChildCount();
-      return L.divIcon({
-        className: 'cluster-wrap',
-        html: `<div class="cluster-badge"><span>${count}</span></div>`,
-        iconSize: [44, 44],
-      });
-    },
+    disableClusteringAtZoom: LAST + 1,
+    maxClusterRadius: RADIUS,
+    iconCreateFunction: cluster => clusterIcon(cluster.getChildCount()),
   });
   map.addLayer(clusterGroup);
 
@@ -533,6 +601,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('online', updateNetwork);
   window.removeEventListener('offline', updateNetwork);
   cancelAnimationFrame(initialFrame);
+  cancelAnimationFrame(markerFrame);
+  disposeLarge?.();
   removeFog();
   removeRoute();
   markers.clear();

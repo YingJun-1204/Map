@@ -1,0 +1,14 @@
+{
+  "name": "manji-preview",
+  "private": true,
+  "scripts": {
+    "stable": "npm run prebundle && tauri build --ci --config tauri.prod.conf.json --bundles nsis",
+    "bundle": "tauri build --bundles nsis",
+    "prebundle": "node build-geo.mjs && npm --prefix ../client run build",
+    "test": "cargo test --release",
+    "bench": "node bench.mjs bench"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

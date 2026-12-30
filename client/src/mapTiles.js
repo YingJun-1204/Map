@@ -105,7 +105,7 @@ export const MapTiles = L.TileLayer.extend({
 
   createTile(coords, done) {
     const url = desktop
-      ? '/api/local/tiles/' + [this.options.tileStyle || 'vector', coords.z, coords.x, coords.y].join('/')
+      ? (window.manjiDesktop.mediaOrigin || '') + '/api/local/tiles/' + [this.options.tileStyle || 'vector', coords.z, coords.x, coords.y].join('/')
       : this.getTileUrl(coords);
     const hit = this.recent.get(url);
     this.recent.delete(url);

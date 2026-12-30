@@ -95,6 +95,7 @@ const statusTitle = computed(() => {
 
 function openConsole() {
   // Electron 中会被主进程拦截并交给系统浏览器打开（支持支付宝扫码或手机号登录）
+  if (window.manjiDesktop?.console) return window.manjiDesktop.console();
   window.open(CONSOLE_URL, '_blank', 'noopener');
 }
 

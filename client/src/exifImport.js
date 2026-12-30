@@ -79,7 +79,7 @@ export function isSupportedImage(file) {
  * 不抛异常：无法解析时返回 { error }；没有 GPS 的照片照常返回，hasGps=false。
  * 注意：previewUrl 由调用方在重置/关闭时统一 revoke。
  */
-export async function parsePhoto(file, preview = true) {
+export async function parsePhoto(file, preview = true, metadata = undefined) {
   const base = {
     id: ++photoSeq,
     file,
@@ -97,8 +97,8 @@ export async function parsePhoto(file, preview = true) {
 
   let data = null;
   try {
-    const exifr = await loadExifr();
-    data = await exifr.parse(file, EXIF_OPTIONS);
+    data = metadata === undefined ? await globalThis.manjiDesktop?.exif?.(file) : metadata;
+    if (!data) data = await (await loadExifr()).parse(file, EXIF_OPTIONS);
   } catch {
     data = null; // 没有 EXIF 或格式不支持元数据解析，不影响照片后续处理
   }
@@ -261,10 +261,19 @@ export function clusterPhotos(gpsPhotos, radius = CLUSTER_RADIUS_M) {
 export async function analyzeAlbum(files, progress) {
   const parsed = new Array(files.length);
   let cursor = 0, done = 0;
+  const batch = globalThis.manjiDesktop?.batchExif;
+  const cache = new Map();
+  async function metadata(index) {
+    const offset = index - index % 32;
+    if (!cache.has(offset)) cache.set(offset, batch(files.slice(offset, offset + 32)).catch(() => []));
+    const values = await cache.get(offset);
+    if (index % 32 === 31) cache.delete(offset);
+    return values[index - offset] ?? null;
+  }
   async function parseNext() {
     while (cursor < files.length) {
       const index = cursor++;
-      const p = await parsePhoto(files[index], false);
+      const p = await parsePhoto(files[index], false, batch ? await metadata(index) : undefined);
       delete p.file;
       parsed[index] = p;
       if (++done % 8 === 0 || done === files.length) progress(done);

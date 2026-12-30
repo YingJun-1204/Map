@@ -15,6 +15,7 @@ let bookId;
 const bookPath = window.manjiDesktop?.isDesktop ? '/api/local/book' : '/api/book';
 
 async function request(path, { method = 'GET', body, book = bookId, signal } = {}) {
+  if (window.manjiDesktop?.request) return window.manjiDesktop.request(path, method, book, body, signal);
   const opts = { method, signal, credentials: 'same-origin', headers: {} };
   if (book) opts.headers['X-Manji-Book'] = String(book);
   if (body instanceof FormData) {
@@ -69,6 +70,7 @@ export const api = {
   amapSettings: () => request('/api/settings/amap'),
   saveAmapKey: (key) => request('/api/settings/amap', { method: 'POST', body: { key } }),
   async search(q, signal) {
+    if (window.manjiDesktop?.request) return request(`/api/search?q=${encodeURIComponent(q)}`, { signal });
     let res;
     try {
       res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal, credentials: 'same-origin' });

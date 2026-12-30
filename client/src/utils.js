@@ -169,6 +169,10 @@ export async function copyText(value) {
 export async function compressImage(file, { maxSide = 1800, quality = 0.85, passthroughGif = true } = {}) {
   if (!file.type.startsWith('image/')) throw new Error(`「${file.name}」不是图片文件`);
   if (passthroughGif && file.type === 'image/gif') return file;
+  if (globalThis.manjiDesktop?.resize && ((maxSide === 1800 && quality === 0.85) || (maxSide === 420 && quality === 0.78))) {
+    const out = await globalThis.manjiDesktop.resize(file, maxSide === 420).catch(() => null);
+    if (out) return out;
+  }
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);

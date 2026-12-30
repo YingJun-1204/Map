@@ -1,0 +1,45 @@
+{
+  "productName": "漫迹预览版",
+  "version": "2.0.0-alpha.1",
+  "identifier": "cn.yingzhengyu.manji.preview",
+  "build": {
+    "frontendDist": "../client/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "漫迹 · 旅行足迹地图",
+        "width": 1344,
+        "height": 821,
+        "minWidth": 980,
+        "minHeight": 640,
+        "dragDropEnabled": false,
+        "additionalBrowserArgs": "--disable-gpu-rasterization"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' http://manji.localhost ipc: http://ipc.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://manji.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "languages": [
+          "SimpChinese"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": ""
+    }
+  }
+}
