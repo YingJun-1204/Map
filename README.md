@@ -1,8 +1,8 @@
 <p align="center">
-  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4"><img src="docs/media/manji-clouds.jpg" width="100%" alt="点击播放漫迹宣传片《那天的云》，片长 48 秒"></a>
+  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4?v=3ffb370e"><img src="docs/media/manji-clouds.jpg" width="100%" alt="点击播放漫迹宣传片《那天的云》，片长 48 秒"></a>
 </p>
 <p align="center">
-  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4"><strong>▶ 播放《那天的云》</strong></a> · 48 秒 · 1080p　｜　<a href="docs/media/manji-clouds.mp4">微信分享版（720p · 9.42 MB）</a>
+  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4?v=3ffb370e"><strong>▶ 播放《那天的云》</strong></a> · 48 秒 · 1080p　｜　<a href="docs/media/manji-clouds.mp4">微信分享版（720p · 9.42 MB）</a>
 </p>
 
 # 漫迹 · 个人旅行足迹地图
