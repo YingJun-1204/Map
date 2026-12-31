@@ -10,7 +10,7 @@
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
 
 - 开发与验证在 [MapAdv](https://github.com/YingJun-1204/MapAdv) 进行。确认发布后才将已验证的改动同步到[正式仓 Map](https://github.com/YingJun-1204/Map)，再按确认范围部署网页版、发布安装包和更新官网自动更新源。
-- [下载漫迹 2 · Windows x64](https://map.mossnest.cn/download/manji/tauri/Manji-2.0.1-Setup.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
+- [下载漫迹 · Windows x64](https://map.mossnest.cn/download/manji/tauri/2.0.2/漫迹.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
 - 在线体验：<https://map.mossnest.cn>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)（逐版本记录新增、改进与修复）
 
@@ -328,15 +328,15 @@ sudo certbot certificates -d map.mossnest.cn   # 查看证书有效期
 
 ## Windows 桌面版
 
-[下载漫迹 2.0.1](https://github.com/YingJun-1204/Map/releases/tag/v2.0.1) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
+[下载漫迹 · v2.0.2](https://github.com/YingJun-1204/Map/releases/tag/v2.0.2) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
 
 Windows x64 使用 Tauri 2、Rust、SQLite 与系统 WebView2，和网页版共用 Vue 3 界面。免登录，足迹和照片保存在本机。浏览过的地图可离线查看，缓存上限 256 MiB。未缓存区域和地点搜索需要联网。
 
-**从 2.0.0 升级**时，旧更新地址已停用。请从托盘退出漫迹 2，手动安装 2.0.1，无需卸载。新版沿用原数据目录。
+**从 2.0.x 升级**时，2.0.1 可在应用中检查更新。2.0.0 的更新地址已停用，请从托盘退出漫迹，手动运行新版安装包。无需卸载或移动数据，已有安装目录可能仍保留旧名称。
 
-**从 1.1.6 升级**时，请先从托盘退出旧版，保留旧版及数据，预留一份数据副本的磁盘空间，手动安装并打开「漫迹 2」。首次启动会从 %APPDATA%\Manji 复制数据到 %APPDATA%\cn.yingzhengyu.manji\library。后续更新由 2.x 独立检查和验签。网页账号和预览版数据独立。
+**从 1.1.6 升级**时，请先从托盘退出旧版，保留旧版及数据，预留一份数据副本的磁盘空间，手动安装并打开「漫迹」。首次启动会从 %APPDATA%\Manji 复制数据到 %APPDATA%\cn.yingzhengyu.manji\library。后续更新由 2.x 独立检查和验签。网页账号和预览版数据独立。
 
-如需回退，退出「漫迹 2」后打开[旧版 1.1.6](https://github.com/YingJun-1204/Map/releases/tag/v1.1.6)。两版分别保存记录，旧版只能看到迁移前的内容。卸载前请退出应用并备份整个 library 目录，保留新记录时不要勾选删除应用数据。旧版源码保留在 [desktop/](desktop/README.md)。
+如需回退，退出「漫迹」后打开[旧版 1.1.6](https://github.com/YingJun-1204/Map/releases/tag/v1.1.6)。两版分别保存记录，旧版只能看到迁移前的内容。卸载前请退出应用并备份整个 library 目录，保留新记录时不要勾选删除应用数据。旧版源码保留在 [desktop/](desktop/README.md)。
 
 ## 已知限制与后续可以做的
 

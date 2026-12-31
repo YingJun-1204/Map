@@ -31,7 +31,7 @@ fn migration_error(reason: &str) {
     let msg = wide(&format!(
         "旧版数据未导入。{reason}。请退出旧版，检查照片和可用空间后重新启动。旧版数据仍保留。"
     ));
-    let title = wide("漫迹 2");
+    let title = wide("漫迹");
     // Both NUL-terminated UTF-16 buffers live until the modal dialog closes.
     unsafe {
         MessageBoxW(0, msg.as_ptr(), title.as_ptr(), 0x10);

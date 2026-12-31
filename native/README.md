@@ -1,4 +1,4 @@
-# 漫迹 2 桌面版
+# 漫迹桌面版
 
 最新的万条足迹测试见 [地图渲染复测](LARGE-MAP.md)。在仓库根目录运行 ` .\native\preview-large.ps1 ` 可打开独立测试册。启动前请退出其他漫迹 Tauri 预览窗口。
 
@@ -10,7 +10,7 @@
 
 在仓库根目录执行 node native/bench.mjs stable，以隔离数据运行 1.1.6、正式版、1.1.6，检查迁移、照片内容和回退。可用 MANJI_STABLE_EXE 指定待测程序，版本默认与 tauri.prod.conf.json 一致。测试其他版本时用 MANJI_EXPECT_VERSION 指定预期版本号。MANJI_EXPECT_UPDATE=downloaded 用于验证低版本的下载和验签，not-available 用于验证当前版本。测试不调用安装器。
 
-发布时先把版本化的安装包与 .sig 放到官网 /download/manji/tauri/ 下，核对校验值后原子替换禁用缓存的 latest.json。平台字段 windows-x86_64 包含安装包的 HTTPS 地址和 .sig 文件的签名文本。保留 Electron 的 latest.yml。签名供 Tauri 更新器验证，不等同于 Windows Authenticode。
+正式产品名固定为「漫迹」，版本号只写入 version。发布时将安装包和签名分别重命名为 `漫迹.exe` 和 `漫迹.exe.sig`，放到官网 `/download/manji/tauri/<版本号>/` 下，核对校验值后原子替换禁用缓存的 `/download/manji/tauri/latest.json`。平台字段 windows-x86_64 包含安装包的 HTTPS 地址和 .sig 文件的签名文本。保留 Electron 的 latest.yml。签名供 Tauri 更新器验证，不等同于 Windows Authenticode。
 
 ## 本地预览构建
 
