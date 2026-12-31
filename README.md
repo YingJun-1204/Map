@@ -1,8 +1,8 @@
 <p align="center">
-  <a href="https://map.yingzhengyu.cn/download/manji/promo/manji-clouds-1080p.mp4"><img src="docs/media/manji-clouds.jpg" width="100%" alt="点击播放漫迹宣传片《那天的云》，片长 48 秒"></a>
+  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4"><img src="docs/media/manji-clouds.jpg" width="100%" alt="点击播放漫迹宣传片《那天的云》，片长 48 秒"></a>
 </p>
 <p align="center">
-  <a href="https://map.yingzhengyu.cn/download/manji/promo/manji-clouds-1080p.mp4"><strong>▶ 播放《那天的云》</strong></a> · 48 秒 · 1080p　｜　<a href="docs/media/manji-clouds.mp4">微信分享版（720p · 9.42 MB）</a>
+  <a href="https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4"><strong>▶ 播放《那天的云》</strong></a> · 48 秒 · 1080p　｜　<a href="docs/media/manji-clouds.mp4">微信分享版（720p · 9.42 MB）</a>
 </p>
 
 # 漫迹 · 个人旅行足迹地图
@@ -10,8 +10,8 @@
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
 
 - 开发与验证在 [MapAdv](https://github.com/YingJun-1204/MapAdv) 进行。确认发布后才将已验证的改动同步到[正式仓 Map](https://github.com/YingJun-1204/Map)，再按确认范围部署网页版、发布安装包和更新官网自动更新源。
-- [下载漫迹 2 · Windows x64](https://map.yingzhengyu.cn/download/manji/tauri/Manji-2.0.0-Setup.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
-- 在线体验：<https://map.yingzhengyu.cn>
+- [下载漫迹 2 · Windows x64](https://map.mossnest.cn/download/manji/tauri/Manji-2.0.1-Setup.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
+- 在线体验：<https://map.mossnest.cn>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)（逐版本记录新增、改进与修复）
 
 ![首页总览](docs/screenshots/02-overview.png)
@@ -296,12 +296,12 @@ node scripts/make-seed-thumbs.mjs   # 需要本机有 Microsoft Edge，用无头
 
 ## 线上部署（已上线）
 
-- 访问地址：**https://map.yingzhengyu.cn**（HTTP 自动 301 到 HTTPS）；线上原有测试账号已清空，统一通过邮箱验证码注册
+- 访问地址：**https://map.mossnest.cn**（HTTP 自动 301 到 HTTPS）；线上原有测试账号已清空，统一通过邮箱验证码注册
 - 服务器：腾讯云轻量应用服务器（Ubuntu 24.04，`110.42.235.108`），应用目录 `/opt/shanhaiji`
 - Node 运行时：`/opt/shanhaiji/runtime`（Node v22.24.0，独立目录，不影响系统自带 Node 18）
 - 进程托管：systemd 服务 `shanhaiji.service`（`User=ubuntu`，监听 `127.0.0.1:3001`，崩溃自动重启）
-- 反向代理：`/etc/nginx/sites-available/shanhaiji-map`（软链到 `sites-enabled`），仅此一个站点配置属于本项目
-- HTTPS：Let's Encrypt 证书，webroot 验证，`certbot.timer` 自动续期（`/etc/letsencrypt/live/map.yingzhengyu.cn/`）
+- 反向代理：`/etc/nginx/sites-available/manji-mossnest`（软链到 `sites-enabled`），网页和桌面端更新共用此站点。
+- HTTPS：Let's Encrypt 证书，webroot 验证，`certbot.timer` 自动续期（`/etc/letsencrypt/live/map.mossnest.cn/`）
 - 生产配置：`/opt/shanhaiji/.env`（`JWT_SECRET` 随机生成、`COOKIE_SECURE=true`、已配置高德 Web 服务 `AMAP_KEY` 与 163 邮箱 SMTP，`.env` 权限 600）
 - 邮箱配置（163 邮箱）：`SMTP_HOST=smtp.163.com`、`SMTP_PORT=465`、`SMTP_SECURE=true`、`SMTP_USER` / `SMTP_FROM` 为发件邮箱、`SMTP_PASS` 为客户端授权码、`SMTP_FROM_NAME=漫迹`；在 `server/` 下运行 `node --disable-warning=ExperimentalWarning scripts/email-check.mjs` 可检查 SMTP 连接与登录
 - 数据文件：`/opt/shanhaiji/server/data/travel.db`、`/opt/shanhaiji/server/uploads/`
@@ -312,7 +312,7 @@ node scripts/make-seed-thumbs.mjs   # 需要本机有 Microsoft Edge，用无头
 sudo systemctl status shanhaiji            # 查看运行状态
 sudo journalctl -u shanhaiji -f            # 实时日志
 sudo systemctl restart shanhaiji           # 重启服务
-sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
+sudo certbot certificates -d map.mossnest.cn   # 查看证书有效期
 ```
 
 更新版本：本地重新 `npm --prefix client run build` → 打包上传并覆盖 `/opt/shanhaiji/client/dist` 与必要的 `server/src` 文件（保留 `.env`、`server/data`、`server/uploads`）→ 如依赖有变化在 `/opt/shanhaiji/server` 执行 `npm install --omit=dev` → `sudo systemctl restart shanhaiji`。
@@ -328,9 +328,11 @@ sudo certbot certificates -d map.yingzhengyu.cn   # 查看证书有效期
 
 ## Windows 桌面版
 
-[下载漫迹 2.0.0](https://github.com/YingJun-1204/Map/releases/tag/v2.0.0) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
+[下载漫迹 2.0.1](https://github.com/YingJun-1204/Map/releases/tag/v2.0.1) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
 
 Windows x64 使用 Tauri 2、Rust、SQLite 与系统 WebView2，和网页版共用 Vue 3 界面。免登录，足迹和照片保存在本机。浏览过的地图可离线查看，缓存上限 256 MiB。未缓存区域和地点搜索需要联网。
+
+**从 2.0.0 升级**时，旧更新地址已停用。请从托盘退出漫迹 2，手动安装 2.0.1，无需卸载。新版沿用原数据目录。
 
 **从 1.1.6 升级**时，请先从托盘退出旧版，保留旧版及数据，预留一份数据副本的磁盘空间，手动安装并打开「漫迹 2」。首次启动会从 %APPDATA%\Manji 复制数据到 %APPDATA%\cn.yingzhengyu.manji\library。后续更新由 2.x 独立检查和验签。网页账号和预览版数据独立。
 

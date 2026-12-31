@@ -5,7 +5,7 @@
 // 可用环境变量：
 //   MANJI_DEPLOY_KEY    SSH 私钥路径（默认 ~/Desktop/serve/javaAgentKey.pem）
 //   MANJI_DEPLOY_HOST   服务器地址（默认 ubuntu@110.42.235.108）
-//   MANJI_UPDATE_URL    线上更新目录（默认 https://map.yingzhengyu.cn/download/manji/）
+//   MANJI_UPDATE_URL    线上更新目录（默认 https://map.mossnest.cn/download/manji/）
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,7 @@ const spec = argv.find((a) => !a.startsWith('--')) || 'patch';
 
 const DEPLOY_KEY = process.env.MANJI_DEPLOY_KEY || path.join(os.homedir(), 'Desktop', 'serve', 'javaAgentKey.pem');
 const DEPLOY_HOST = process.env.MANJI_DEPLOY_HOST || 'ubuntu@110.42.235.108';
-const UPDATE_URL = process.env.MANJI_UPDATE_URL || 'https://map.yingzhengyu.cn/download/manji/';
+const UPDATE_URL = process.env.MANJI_UPDATE_URL || 'https://map.mossnest.cn/download/manji/';
 const REMOTE_DOWNLOAD_BASE = '/opt/shanhaiji/downloads';
 const REMOTE_APP_DIR = `${REMOTE_DOWNLOAD_BASE}/manji`;
 

@@ -278,7 +278,9 @@ if(process.argv[2]==='stable'){
  try{
    const state=await app.run('manjiDesktop.updates.getState()')
    console.log('production',state)
-   if(!state.enabled||!state.currentVersion.startsWith('2.0.0'))throw Error('wrong build')
+   const expectedVersion=process.env.MANJI_EXPECT_VERSION ||
+     JSON.parse(fs.readFileSync(path.join(base,'native/tauri.prod.conf.json'),'utf8')).version
+   if(!state.enabled||state.currentVersion!==expectedVersion)throw Error('wrong build, expected '+expectedVersion)
    await app.until(()=>app.run("document.querySelector('.fp-pin-photo img')?.naturalWidth>0"))
    const db=new DatabaseSync(path.join(app.root,'data','travel.db'),{readOnly:true})
    const photos=db.prepare('SELECT filename,thumb_filename FROM photos').all()

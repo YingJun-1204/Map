@@ -1,6 +1,6 @@
 # 漫迹 · 品牌宣传片
 
-当前宣传片是 [《那天的云》](https://map.yingzhengyu.cn/download/manji/promo/manji-clouds-1080p.mp4)，时长 48 秒。仓库内提供[720p 分享版](../docs/media/manji-clouds.mp4)和[封面](../docs/media/manji-clouds.jpg)。
+当前宣传片是 [《那天的云》](https://map.mossnest.cn/download/manji/promo/manji-clouds-1080p.mp4)，时长 48 秒。仓库内提供[720p 分享版](../docs/media/manji-clouds.mp4)和[封面](../docs/media/manji-clouds.jpg)。
 
 ## 旧版《点亮》制作工程（50 秒）
 

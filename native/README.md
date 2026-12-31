@@ -8,7 +8,7 @@
 
 正式构建使用 tauri.prod.conf.json，预览使用 tauri.conf.json。先按下节安装依赖和 Rust 目标。仅在发布进程中提供 Tauri 要求的 TAURI_SIGNING_PRIVATE_KEY 和 TAURI_SIGNING_PRIVATE_KEY_PASSWORD，执行 npm run stable --prefix native。不要把私钥、密码、用户配置或数据库写入仓库。正式包在 native/target/release/bundle/nsis 下。
 
-在仓库根目录执行 node native/bench.mjs stable，以隔离数据运行 1.1.6、正式版、1.1.6，检查迁移、照片内容和回退。可用 MANJI_STABLE_EXE 指定待测程序，MANJI_EXPECT_UPDATE=downloaded 用于验证低版本的下载和验签，not-available 用于验证当前版本。测试不调用安装器。
+在仓库根目录执行 node native/bench.mjs stable，以隔离数据运行 1.1.6、正式版、1.1.6，检查迁移、照片内容和回退。可用 MANJI_STABLE_EXE 指定待测程序，版本默认与 tauri.prod.conf.json 一致。测试其他版本时用 MANJI_EXPECT_VERSION 指定预期版本号。MANJI_EXPECT_UPDATE=downloaded 用于验证低版本的下载和验签，not-available 用于验证当前版本。测试不调用安装器。
 
 发布时先把版本化的安装包与 .sig 放到官网 /download/manji/tauri/ 下，核对校验值后原子替换禁用缓存的 latest.json。平台字段 windows-x86_64 包含安装包的 HTTPS 地址和 .sig 文件的签名文本。保留 Electron 的 latest.yml。签名供 Tauri 更新器验证，不等同于 Windows Authenticode。
 

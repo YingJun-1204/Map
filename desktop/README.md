@@ -80,7 +80,7 @@ npm run dist
 
 ## 自动更新与发布
 
-- 更新源：`https://map.yingzhengyu.cn/download/manji/`（服务器目录 `/opt/shanhaiji/downloads/manji/`，nginx 只开放本项目该路径）。
+- 更新源：`https://map.mossnest.cn/download/manji/`（服务器目录 `/opt/shanhaiji/downloads/manji/`，nginx 只开放本项目该路径）。
 - 客户端使用 `electron-updater`（generic provider）：启动 4 秒后静默检查一次，之后每 4 小时检查一次；有新版自动后台下载并校验 sha512，下载完成后页面底部出现「新版本已就绪 · 重启并更新」提示条，设置里也可手动「检查更新」；退出应用时也会自动安装已下载的更新。
 - MapAdv 仅用于开发验证。确认发布且已同步到正式仓 Map 的 main 后，在干净且与远程一致的正式工作区执行 `npm run release:win -- --upload` 或 `npm run release:win -- 1.2.0 --upload`。请提前核验 SSH 主机指纹。脚本会先传安装包与 `.blockmap`，最后替换 `latest.yml`，并自动保留服务器上最新 2 个安装包。
 - 部署密钥默认取 `~/Desktop/serve/javaAgentKey.pem`，可用 `MANJI_DEPLOY_KEY` 覆盖；`MANJI_DEPLOY_HOST` 可覆盖服务器地址；`--skip-upload` 只本地打包不上传。
