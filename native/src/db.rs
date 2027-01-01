@@ -88,6 +88,8 @@ struct Footprint<'a> {
     created_at: &'a str,
     updated_at: &'a str,
     photos: Vec<Value>,
+    photo_count: usize,
+    partial: bool,
 }
 
 // 在 SQLite 行有效期内直接编码文本，避免为每个字段分配并排序 JSON 键。
@@ -95,9 +97,11 @@ fn visit(
     c: &Connection,
     book: i64,
     one: Option<i64>,
+    compact: bool,
     mut emit: impl FnMut(Footprint<'_>) -> Result<()>,
 ) -> Result<()> {
     let mut photos: HashMap<i64, Vec<Value>> = HashMap::new();
+    let mut counts: HashMap<i64, usize> = HashMap::new();
     let condition = if one.is_some() {
         "f.id=?2"
     } else {
@@ -106,21 +110,35 @@ fn visit(
     let mut q=c.prepare(&format!("SELECT p.* FROM photos p JOIN footprints f ON f.id=p.footprint_id WHERE f.user_id=?1 AND {condition} ORDER BY p.footprint_id,p.sort_order,p.id"))?;
     let mut rows = q.query(params![book, one])?;
     while let Some(r) = rows.next()? {
+        let id: i64 = r.get("footprint_id")?;
+        let count = counts.entry(id).or_default();
+        *count += 1;
+        if compact && *count > 1 {
+            continue;
+        }
         let file = s(r, "filename")?;
         let thumb = s(r, "thumb_filename")?;
         let url = |f: &str| format!("http://manji.localhost/api/photos/{book}/{f}");
         photos.entry(r.get("footprint_id")?).or_default().push(json!({"id":r.get::<_,i64>("id")?,"name":s(r,"original_name")?,"url":url(file),"thumbUrl":url(if thumb.is_empty(){file}else{thumb})}));
     }
 
+    let note_sql = if compact {
+        "substr(notes,1,48),length(notes)>48"
+    } else {
+        "notes,0"
+    };
     let mut q = c.prepare(&format!(
-        "SELECT id, revision, title, address, city, province, category, notes,
-        visit_date, in_route, route_mode, lat, lng, created_at, updated_at
+        "SELECT id, revision, title, address, city, province, category,
+        visit_date, in_route, route_mode, lat, lng, created_at, updated_at, {note_sql}
         FROM footprints f WHERE user_id=?1 AND {condition} ORDER BY visit_date DESC,id DESC"
     ))?;
     let mut rows = q.query(params![book, one])?;
     while let Some(r) = rows.next()? {
         let id = r.get(0)?;
+        let photo_count = counts.remove(&id).unwrap_or_default();
         emit(Footprint {
+            photo_count,
+            partial: compact && (photo_count > 1 || r.get::<_, bool>(15)?),
             id,
             revision: r.get(1)?,
             title: r.get_ref(2)?.as_str().map_err(|_| "足迹文本格式错误")?,
@@ -128,14 +146,14 @@ fn visit(
             city: r.get_ref(4)?.as_str().map_err(|_| "足迹文本格式错误")?,
             province: r.get_ref(5)?.as_str().map_err(|_| "足迹文本格式错误")?,
             category: r.get_ref(6)?.as_str().map_err(|_| "足迹文本格式错误")?,
-            notes: r.get_ref(7)?.as_str().map_err(|_| "足迹文本格式错误")?,
-            visit_date: r.get_ref(8)?.as_str().map_err(|_| "足迹文本格式错误")?,
-            in_route: r.get(9)?,
-            route_mode: r.get_ref(10)?.as_str().map_err(|_| "足迹文本格式错误")?,
-            lat: r.get(11)?,
-            lng: r.get(12)?,
-            created_at: r.get_ref(13)?.as_str().map_err(|_| "足迹文本格式错误")?,
-            updated_at: r.get_ref(14)?.as_str().map_err(|_| "足迹文本格式错误")?,
+            notes: r.get_ref(14)?.as_str().map_err(|_| "足迹文本格式错误")?,
+            visit_date: r.get_ref(7)?.as_str().map_err(|_| "足迹文本格式错误")?,
+            in_route: r.get(8)?,
+            route_mode: r.get_ref(9)?.as_str().map_err(|_| "足迹文本格式错误")?,
+            lat: r.get(10)?,
+            lng: r.get(11)?,
+            created_at: r.get_ref(12)?.as_str().map_err(|_| "足迹文本格式错误")?,
+            updated_at: r.get_ref(13)?.as_str().map_err(|_| "足迹文本格式错误")?,
             photos: photos.remove(&id).unwrap_or_default(),
         })?;
     }
@@ -143,7 +161,7 @@ fn visit(
 }
 fn list(c: &Connection, book: i64, one: Option<i64>) -> Result<Vec<Value>> {
     let mut records = Vec::new();
-    visit(c, book, one, |row| {
+    visit(c, book, one, one.is_none(), |row| {
         records.push(serde_json::to_value(row).map_err(|_| "足迹序列化失败")?);
         Ok(())
     })?;
@@ -151,12 +169,17 @@ fn list(c: &Connection, book: i64, one: Option<i64>) -> Result<Vec<Value>> {
 }
 
 pub fn snapshot(c: &mut Connection, book: i64) -> Result<Vec<u8>> {
-    use serde::ser::{SerializeSeq, Serializer};
     let tx = c.transaction()?;
     if current(&tx)? != book {
         return Err(conflict("足迹册已切换，请刷新后重试"));
     }
-    let state = state(&tx, book)?;
+    let bytes = encode_book(&tx, book, &state(&tx, book)?)?;
+    tx.commit()?;
+    Ok(bytes)
+}
+
+fn encode_book(tx: &Connection, book: i64, state: &Value) -> Result<Vec<u8>> {
+    use serde::ser::{SerializeSeq, Serializer};
     let count = state["footprints"].as_u64().unwrap_or_default() as usize;
     let mut bytes = Vec::with_capacity(count.saturating_mul(300).min(8 << 20) + 1024);
     bytes.extend_from_slice(br#"{"bookState":"#);
@@ -164,13 +187,12 @@ pub fn snapshot(c: &mut Connection, book: i64) -> Result<Vec<u8>> {
     bytes.extend_from_slice(br#","footprints":"#);
     let mut writer = serde_json::Serializer::new(&mut bytes);
     let mut seq = writer.serialize_seq(None).map_err(|_| "足迹序列化失败")?;
-    visit(&tx, book, None, |fp| {
+    visit(tx, book, None, true, |fp| {
         seq.serialize_element(&fp)
             .map_err(|_| Fail::from("足迹序列化失败"))
     })?;
     seq.end().map_err(|_| "足迹序列化失败")?;
     bytes.push(b'}');
-    tx.commit()?;
     Ok(bytes)
 }
 
@@ -187,9 +209,9 @@ fn edit(c: &Connection, book: i64, id: Option<i64>, v: &Value, files: &mut Files
     let date = text(v, "visitDate", 11);
     let now = now();
     let coord = |key: &str, bound: f64| {
-        text(v, key, 32)
-            .parse::<f64>()
-            .ok()
+        v[key]
+            .as_f64()
+            .or_else(|| text(v, key, 32).parse::<f64>().ok())
             .filter(|x| x.abs() <= bound)
             .ok_or("坐标无效")
     };
@@ -236,7 +258,7 @@ fn edit(c: &Connection, book: i64, id: Option<i64>, v: &Value, files: &mut Files
         c.last_insert_rowid()
     };
     files.save(c, id, v)?;
-    Ok(json!({"footprint":get(c,book,id)?,"storage":storage(c,book)?}))
+    Ok(get(c, book, id)?)
 }
 fn atlas(c: &Connection, book: i64, method: &str, v: &Value) -> Result<Value> {
     let old: Option<(String, i64)> = c
@@ -277,7 +299,7 @@ pub fn run(
     method: &str,
     expected: Option<i64>,
     v: &Value,
-) -> Result<Value> {
+) -> Result<tauri::ipc::Response> {
     let mut db = app.db.lock().unwrap();
     let c = db.transaction()?;
     let mut files = Files::new(app);
@@ -295,10 +317,60 @@ pub fn run(
         }
         ("GET", ["account", "storage"]) => storage(&c, book)?,
         ("GET" | "PUT", ["atlas"]) if expected == Some(book) => atlas(&c, book, method, v)?,
-        ("POST", ["footprints"]) => edit(&c, book, None, v, &mut files)?,
-        ("PUT", ["footprints", n]) => edit(&c, book, Some(number(n)?), v, &mut files)?,
+        ("GET", ["footprints", n]) => json!({"footprint":get(&c,book,number(n)?)?}),
+        ("POST", ["footprints"]) if v["batch"].is_string() => {
+            let entries: Vec<Value> =
+                serde_json::from_str(v["batch"].as_str().unwrap()).map_err(|_| "导入信息无效")?;
+            let photos = v["photos"].as_array().ok_or("缺少照片")?;
+            let thumbs = v["thumbs"].as_array();
+            if entries.is_empty()
+                || entries.len() > 10
+                || photos.len() > 10
+                || thumbs.is_some_and(|t| t.len() != photos.len())
+            {
+                return Err("照片数量不匹配".into());
+            }
+            let mut saved = vec![];
+            let mut offset = 0;
+            for entry in entries {
+                let count = entry["count"]
+                    .as_u64()
+                    .filter(|n| (1..=10).contains(n))
+                    .ok_or("照片数无效")? as usize;
+                let end = offset + count;
+                if end > photos.len() || !entry["fields"].is_object() {
+                    return Err("导入信息无效".into());
+                }
+                let mut data = entry["fields"].clone();
+                data["photos"] = json!(photos[offset..end]);
+                data["thumbs"] = thumbs.map_or(Value::Null, |t| json!(t[offset..end]));
+                saved.push(edit(&c, book, None, &data, &mut files)?);
+                offset = end;
+            }
+            if offset != photos.len() {
+                return Err("照片数量不匹配".into());
+            }
+            json!({"footprints":saved,"storage":storage(&c,book)?})
+        }
+        ("POST", ["footprints"]) => {
+            json!({"footprint":edit(&c,book,None,v,&mut files)?,"storage":storage(&c,book)?})
+        }
+        ("PUT", ["footprints", n]) => {
+            json!({"footprint":edit(&c,book,Some(number(n)?),v,&mut files)?,"storage":storage(&c,book)?})
+        }
         ("DELETE", ["footprints", n]) => {
             let id = number(n)?;
+            let rev: i64 = c
+                .query_row(
+                    "SELECT revision FROM footprints WHERE user_id=? AND id=?",
+                    [book, id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or("足迹不存在")?;
+            if v["revision"] != rev {
+                return Err(conflict("这条足迹已更新，请核对后再删除"));
+            }
             files.retire(&c, book, Some(id), None)?;
             if c.execute(
                 "DELETE FROM footprints WHERE user_id=? AND id=?",
@@ -347,6 +419,10 @@ pub fn run(
                     {
                         return Err(conflict("名称或记录数量已变化，请刷新后确认"));
                     }
+                    let token:String = c.query_row("SELECT COALESCE(MAX(id),0)||':'||COALESCE(SUM(revision),0) FROM footprints WHERE user_id=?", [book], |r| r.get(0))?;
+                    if v["version"] != token {
+                        return Err(conflict("册内足迹已变化，请刷新后确认"));
+                    }
                     let i = books.iter().position(|b| b["id"] == book).unwrap();
                     files.retire(&c, book, None, None)?;
                     c.execute("DELETE FROM users WHERE id=?", [book])?;
@@ -389,16 +465,18 @@ pub fn run(
             if method == "PATCH" {
                 st
             } else {
-                let mut response = json!({"bookState":st});
-                response["footprints"] = Value::Array(list(&c, book, None)?);
-                response
+                // 先生成切册快照再提交。序列化失败时切册和文件变更一起回滚。
+                let bytes = encode_book(&c, book, &st)?;
+                c.commit()?;
+                files.committed = true;
+                return Ok(tauri::ipc::Response::new(bytes));
             }
         }
         _ => return Err("未知本地请求".into()),
     };
     c.commit()?;
     files.committed = true;
-    Ok(out)
+    Ok(tauri::ipc::Response::new(out.to_string()))
 }
 
 #[test]

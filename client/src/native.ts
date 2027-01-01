@@ -2,7 +2,7 @@
 type Invoke = <T>(cmd: string, args: object, options?: {headers: Record<string,string>}) => Promise<T>
 type Status = { enabled: boolean; status: string; currentVersion?: string; version?: string }
 type FileRef = { name: string; token: string }
-type Reply = { raw?: unknown; reverseData?: unknown }
+type Reply = { bookState?:{current:{id:number}}; footprints?:unknown[]; raw?: unknown; reverseData?: unknown }
 const host = window as Window & { __TAURI_INTERNALS__?: {invoke: Invoke}; manjiDesktop?: unknown }
 const invoke = host.__TAURI_INTERNALS__?.invoke
 
@@ -32,6 +32,7 @@ if (invoke) {
     prefs: {getKeyNoticeShown: () => desktop('notice'), markKeyNoticeShown: () => desktop('mark')},
     onCloseRequest(cb: () => void) { askClose = cb },
     askClose: () => askClose(),
+    protectExit: (busy: boolean) => desktop(busy ? "protect" : "unprotect"),
     answerClose: ({action, remember}: {action:string; remember:boolean}) => desktop(action,remember),
     updates: {getState: () => status('state'), check, install: () => invoke('updates',{action:'install'}),
       onStateChange(cb: typeof notify) {notify = cb}},
@@ -58,8 +59,9 @@ if (invoke) {
           signal?.throwIfAborted()
           return JSON.parse(new TextDecoder().decode(bytes))
         }
-        const result = await invoke<Reply>('request',{path,method,book:book ?? null,body:body ?? {}})
+        const result = await invoke<Reply | ArrayBuffer>('request',{path,method,book:book ?? null,body:body ?? {}})
         signal?.throwIfAborted()
+        if (result instanceof ArrayBuffer) return JSON.parse(new TextDecoder().decode(result))
         if (result.raw || result.reverseData) return (await import('./nativePlaces.js')).normalize(result,path)
         return result
       } catch (err) {

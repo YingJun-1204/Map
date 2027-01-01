@@ -1,5 +1,6 @@
 <script setup>
-import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { nextTick, computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { clearPrivateDrafts, removeDraft, readDraft } from './drafts.js';
 import SearchBar from './components/SearchBar.vue';
 import { setPhotoOwner, forgetPhotos } from './photos.js';
 import { atlasStore } from './atlasStore.js';
@@ -61,7 +62,7 @@ const atlas = computed(() => {
   const bookId = atlasBookId.value;
   return bookId ? atlasStore(bookId, isDemo.value ? demoMarks : null) : null;
 });
-const bookPhotos = computed(() => footprints.value.reduce((n, fp) => n + fp.photos.length, 0));
+const bookPhotos = computed(() => footprints.value.reduce((n, fp) => n + (fp.photoCount ?? fp.photos.length), 0));
 
 function useWebBook(state) {
   webBookState.value = state;
@@ -69,6 +70,7 @@ function useWebBook(state) {
 }
 
 function resetBookView() {
+  undoDelete();
   sessionEpoch++;
   mapClickSeq++;
   selectedId.value = tempPin.value = flyTarget.value = null;
@@ -88,6 +90,12 @@ async function manageBook(action, payload) {
   if (!state || !bookReady.value) return;
   const epoch = sessionEpoch;
   const id = state.current.id;
+  if (action === 'remove') {
+    let max = 0, total = 0;
+    for (const fp of footprints.value) { max = Math.max(max, fp.id); total += fp.revision || 1; }
+    payload = { ...payload, version: max + ':' + total };
+  }
+  if (pendingDelete.value) undoDelete();
   switchingBook.value = true;
   try {
     const operations = {
@@ -191,6 +199,48 @@ const addMode = ref(false);
 const tempPin = ref(null);
 const flyTarget = ref(null);
 const filters = reactive({ year: 'all', category: 'all' });
+const viewKey = computed(()=>user.value && atlasBookId.value ?
+  'manji:view:'+(desktop?'desktop':isDemo.value?'demo':user.value.id)+':'+atlasBookId.value : '');
+let activeView='', lastView, mountedMap=false;
+const demoViews=new Map();
+function persistView(view=lastView) {
+  if (view) lastView=view;
+  if (!activeView || activeView!==viewKey.value || !lastView || !bookReady.value) return;
+  const record={...lastView,style:mapStyle.value,year:filters.year,category:filters.category};
+  try {
+    if (isDemo.value) demoViews.set(activeView,record);
+    else (desktop?localStorage:sessionStorage).setItem(activeView,JSON.stringify(record));
+  } catch {}
+}
+async function restoreBookView() {
+  const key=viewKey.value;
+  if (!key) {activeView='';lastView=null;demoViews.clear();return;}
+  if (!mountedMap || !bookReady.value || activeView===key) return;
+  let saved;
+  try {
+    saved=isDemo.value ? demoViews.get(key) : JSON.parse((desktop?localStorage:sessionStorage).getItem(key));
+  } catch {}
+  if (saved) {
+    mapStyle.value=saved.style==='satellite'?'satellite':'vector';
+    const matches=footprints.value.some(f=>(saved.year==='all'||f.visitDate?.startsWith(saved.year)) &&
+      (saved.category==='all'||f.category===saved.category));
+    if (matches) {filters.year=saved.year;filters.category=saved.category;}
+  }
+  await nextTick();
+  if (viewKey.value!==key || !bookReady.value || !mapRef.value || key===activeView) return;
+  activeView=key;
+  lastView=null;
+  mapRef.value.restoreView(saved);
+}
+watch([viewKey,bookReady],restoreBookView,{flush:'post'});
+watch([mapStyle,()=>filters.year,()=>filters.category],()=>persistView());
+function viewAll() {
+  clearFilters();
+  selectedId.value=null;
+  tempPin.value=null;
+  ui.timeline=false;
+  mapRef.value?.overview(footprints.value);
+}
 const menuOpen = ref(false);
 
 const ui = reactive({
@@ -225,8 +275,13 @@ watch(() => user.value?.id, (id) => {
   const owner = !desktop && !isDemo.value ? id : null;
   setPhotoOwner(owner, expireSession);
   if (id == null) {
+    undoDelete();
+    clearPrivateDrafts();
     listPhase.value = 'idle';
     if (!desktop) useWebBook(null);
+    if (!desktop) {
+      try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('manji:view:')) sessionStorage.removeItem(k); } catch {}
+    }
     demoMarks = new Map();
     demoBooks?.dispose();
     demoBooks = null;
@@ -252,6 +307,7 @@ function expireSession() {
 if (sessionChannel) {
   sessionChannel.onmessage = ({ data }) => {
     if (data?.type === 'session') {
+      clearPrivateDrafts();
       if (booting.value && !user.value) sessionEpoch++;
       return expireSession();
     }
@@ -289,7 +345,33 @@ let mapClickSeq = 0;
 
 /* ---------------------------- computed ---------------------------- */
 
-const selected = computed(() => footprints.value.find((f) => f.id === selectedId.value) || null);
+const selectedRow = computed(() => footprints.value.find(f => f.id === selectedId.value));
+const detail = shallowRef(null);
+const detailFailed = ref(false);
+let detailSeq = 0;
+const selected = computed(() => {
+  const row = selectedRow.value;
+  if (!row?.partial) return row ?? null;
+  return detail.value?.id === row.id && detail.value.revision === row.revision ? detail.value : null;
+});
+async function loadDetail() {
+  const seq = ++detailSeq, epoch = sessionEpoch;
+  const row = selectedRow.value;
+  detail.value = null;
+  detailFailed.value = false;
+  if (!row?.partial) return;
+  try {
+    const { footprint } = await api.footprint(row.id);
+    if (seq !== detailSeq || epoch !== sessionEpoch || selectedRow.value !== row) return;
+    if (footprint.revision !== row.revision) upsertFootprint(footprint);
+    else detail.value = footprint;
+  } catch (e) {
+    if (seq !== detailSeq || epoch !== sessionEpoch) return;
+    if (e.status===401) return expireSession();
+    detailFailed.value = true;
+  }
+}
+watch(selectedRow, loadDetail, {flush:'sync'});
 
 // 首次打开后保留抽屉组件，让关闭动画仍能完整播放。
 const timelineOpened = ref(false);
@@ -336,9 +418,19 @@ const updateButtonText = computed(() => {
 
 /* ---------------------- 桌面版：关闭窗口二次确认 ---------------------- */
 
+const savingWork = computed(() => formBusy.value || albumBusy.value || routeBusy.value || switchingBook.value || deleting.value != null);
+const unsavedWork = computed(() => Boolean(editor.value?.changed));
+function protectWrites(event) {
+  if (!savingWork.value) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
 function initClosePrompt() {
   const desktop = window.manjiDesktop;
   if (!desktop?.onCloseRequest) return;
+  if (desktop.protectExit) watch(() => savingWork.value || unsavedWork.value, value => {
+    desktop.protectExit(value).catch(() => {});
+  }, { immediate:true, flush:'sync' });
   desktop.onCloseRequest(() => {
     rememberClose.value = false;
     closeAnswering = false;
@@ -348,7 +440,7 @@ function initClosePrompt() {
 }
 
 async function answerClose(action) {
-  if (closeAnswering) return;
+  if (closeAnswering || (action==='quit' && savingWork.value)) return;
   closeAnswering = true;
   const remember = rememberClose.value;
   closePrompt.value = false;
@@ -388,6 +480,7 @@ async function checkUpdate() {
 }
 
 async function installUpdate() {
+  if (savingWork.value || unsavedWork.value) return toast('请先保存当前修改，再重启更新');
   const updates = window.manjiDesktop?.updates;
   if (!updates || updateState.value?.status !== 'downloaded') return;
   try {
@@ -417,7 +510,7 @@ function upsertFootprint(fp) {
 function flyPads() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  if (w < 720) return { padLeft: 0, padRight: 0, padBottom: Math.round(h * 0.42) };
+  if (w <= 720) return { padLeft: 0, padRight: 0, padBottom: Math.round(h * 0.46) };
   return { padLeft: ui.timeline && w >= 1280 ? 384 : 0, padRight: 424, padBottom: 0 };
 }
 
@@ -780,7 +873,24 @@ function onTempClose() {
   tempPin.value = null;
 }
 
+const editor = ref(null);
+const draftScope = computed(() => user.value && !isDemo.value && atlasBookId.value
+  ? [desktop ? 'local' : user.value.id,atlasBookId.value].join('/') : '');
+const draftKey = computed(() => draftScope.value && ui.form ? draftScope.value + '/' + (ui.form.footprint?.id || 'new') : '');
+const recover = ref(null);
+watch([draftScope,bookReady], ([scope,ready]) => {
+  recover.value = null;
+  if (!scope || !ready || ui.form) return;
+  const draft = readDraft(scope + '/new');
+  if (draft) recover.value = draft.values;
+});
+function resumeDraft() {
+  openForm({mode:'add', resume:true, prefill:{lat:recover.value.lat, lng:recover.value.lng}});
+  recover.value = null;
+}
 function openForm(form) {
+  if (deleting.value != null && form.footprint?.id===deleting.value) return toast('正在删除这条足迹');
+  if (form.footprint?.id === pendingDelete.value?.id && pendingDelete.value) undoDelete();
   mapClickSeq += 1; // 作废还在等逆地理编码结果的旧选点
   formSeq.value += 1;
   formError.value = '';
@@ -851,6 +961,7 @@ function openEdit() {
 
 function closeForm() {
   if (formBusy.value) return;
+  if (ui.form?.mode==='add') recover.value=readDraft(draftKey.value)?.values || null;
   ui.form = null;
   formError.value = '';
 }
@@ -885,9 +996,11 @@ async function submitForm(payload) {
     const { footprint, storage: st } = await saveFootprint(payload);
     if (epoch !== sessionEpoch) return;
     if (payload.mode === 'edit' && payload.removePhotoIds.length) {
-      const old = footprints.value.find(fp => fp.id === footprint.id);
+      const old = ui.form?.footprint;
       invalidatePhotos(old?.photos.filter(p => payload.removePhotoIds.includes(p.id)));
     }
+    removeDraft(draftKey.value);
+    if (payload.mode==='add') recover.value=null;
     upsertFootprint(footprint);
     if (st) storage.value = st;
     if (payload.mode === 'edit') {
@@ -932,27 +1045,45 @@ async function submitForm(payload) {
   }
 }
 
-async function deleteSelected() {
-  const fp = selected.value;
+const pendingDelete = shallowRef(null);
+const deleting = ref(null);
+let deleteTimer;
+function undoDelete() {
+  clearTimeout(deleteTimer);
+  pendingDelete.value = null;
+}
+function deleteSelected() {
+  if (!selected.value) return;
+  if (pendingDelete.value || deleting.value != null) return toast('请先撤销或等待上一条删除完成');
+  pendingDelete.value = selected.value;
+  selectedId.value = null;
+  deleteTimer = setTimeout(commitDelete, 5000);
+}
+async function commitDelete() {
+  const fp = pendingDelete.value;
+  undoDelete();
   if (!fp) return;
+  deleting.value = fp.id;
   const epoch = sessionEpoch;
   try {
     if (isDemo.value) releaseDemoPhotos(fp.photos);
     else {
-      const res = await api.deleteFootprint(fp.id);
+      const res = await api.deleteFootprint(fp.id, fp.revision);
       if (epoch !== sessionEpoch) return;
       invalidatePhotos(fp.photos);
       if (res.storage) storage.value = res.storage;
     }
     footprints.value = footprints.value.filter((f) => f.id !== fp.id);
-    selectedId.value = null;
-    ui.lightbox = null;
+    removeDraft(draftScope.value + '/' + fp.id);
+    if (selectedId.value === fp.id) selectedId.value = null;
+    if (ui.form?.footprint?.id === fp.id) ui.form = null;
     toast('已删除这条足迹');
   } catch (e) {
     if (epoch !== sessionEpoch) return;
     if (e.status === 401) return expireSession();
+    if (e.status === 409) await loadFootprints();
     toast(e.message || '删除失败', 'error');
-  }
+  } finally { deleting.value = null; }
 }
 
 function openLightbox(index) {
@@ -1004,14 +1135,26 @@ function closeAlbumImport({ saved = 0 } = {}) {
   if (saved > 0) toast(`已从相册生成 ${saved} 个足迹`, 'success');
 }
 
-/** 供相册落痕弹窗逐个保存候选足迹：沿用现有 saveFootprint，成功后即时更新地图与容量 */
-async function saveAlbumCluster(payload) {
-  const epoch = sessionEpoch;
-  const res = await saveFootprint(payload);
-  if (epoch !== sessionEpoch) throw new Error('登录状态已变化，请重新登录后再试');
-  if (res?.footprint) upsertFootprint(res.footprint);
-  if (res?.storage) storage.value = res.storage;
-  return res;
+// 整批只更新一次足迹列表、地图、统计和容量。保留每条记录的日期排序。
+async function saveAlbumCluster(batch) {
+  const epoch=sessionEpoch;
+  let saved;
+  if (isDemo.value) {
+    saved=batch.map(p=>saveDemoFootprint(p));
+  } else {
+    const fd=new FormData();
+    fd.append('batch',JSON.stringify(batch.map(p=>({fields:p.fields,count:p.newFiles.length}))));
+    const files=batch.flatMap(p=>p.newFiles);
+    for (const file of files) fd.append('photos',file.file,file.file.name);
+    if (files.every(f=>f.thumb)) files.forEach((f,i)=>fd.append('thumbs',f.thumb,'thumb-'+i+'.jpg'));
+    const result=await api.createFootprint(fd);
+    if (epoch!==sessionEpoch) throw new Error('登录状态已变化');
+    saved=result.footprints;
+    if (!saved || saved.length!==batch.length) throw new Error('请刷新核对本次导入结果');
+    if (result.storage) storage.value=result.storage;
+  }
+  footprints.value=footprints.value.concat(saved).sort(newestFirst);
+  return saved;
 }
 
 function onAlbumDone({ footprints: saved = [], count = 0, photoCount = 0, skippedPhotos = 0 } = {}) {
@@ -1160,7 +1303,7 @@ function onKey(e) {
   if (ui.security) { if (!securityBusy.value) ui.security = false; return; }
   if (ui.settings) { if (!settingsBusy.value) ui.settings = false; return; }
   if (ui.keyNotice) { ui.keyNotice = false; return; }
-  if (ui.form) { closeForm(); return; }
+  if (ui.form) { editor.value?.requestClose(); return; }
   if (ui.stats) { ui.stats = false; return; }
   if (ui.auth) { closeAuth(); return; }
   if (menuOpen.value) { menuOpen.value = false; return; }
@@ -1233,6 +1376,7 @@ async function startSession() {
 
 onMounted(async () => {
   window.addEventListener('pageshow', restorePage);
+  window.addEventListener('beforeunload',protectWrites);
   if (!desktop) {
     window.addEventListener('online', retryLogout);
     window.addEventListener('storage', syncLogout);
@@ -1258,7 +1402,9 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  undoDelete();
   window.removeEventListener('pageshow', restorePage);
+  window.removeEventListener('beforeunload',protectWrites);
   window.removeEventListener('online', retryLogout);
   window.removeEventListener('storage', syncLogout);
   window.removeEventListener('keydown', onKey);
@@ -1282,6 +1428,8 @@ onBeforeUnmount(() => {
       :temp-pin="tempPin"
       :fly-target="flyTarget"
       @map-ready="warmNextView"
+      @map-mounted="mountedMap=true;restoreBookView()"
+      @view-change="persistView"
       @select="selectFromMap"
       @map-click="onMapClick"
       @temp-confirm="onTempConfirm"
@@ -1457,6 +1605,9 @@ onBeforeUnmount(() => {
 
     <!-- 右下角：定位 + 添加 -->
     <div class="fab-wrap">
+      <button v-if="bookReady && footprints.length" type="button" class="round-btn overview" title="查看全部足迹" aria-label="查看全部足迹" @click="viewAll">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="2.5"/></svg>
+      </button>
       <button type="button" class="round-btn" :disabled="!mapRef" title="定位到我" @click="onLocate">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
       </button>
@@ -1525,11 +1676,17 @@ onBeforeUnmount(() => {
       </template>
     </TimelineDrawer>
 
+    <div v-if="selectedRow?.partial && !selected" class="delete-undo glass" role="status">
+      <button v-if="detailFailed" class="link-btn" @click="loadDetail">详情加载失败，点击重试</button>
+      <span v-else>正在打开「{{ selectedRow.title }}」…</span>
+      <button class="link-btn" @click="selectedId=null">关闭</button>
+    </div>
     <FootprintPanel
       v-if="detailOpened"
       :footprint="selected"
       :route-busy="routeItemBusy != null && routeItemBusy === selected?.id"
       @close="selectedId = null"
+      @sheet-height="mapRef?.focusVisible(selected,$event)"
       @edit="openEdit"
       @delete="deleteSelected"
       @photo="openLightbox"
@@ -1539,6 +1696,9 @@ onBeforeUnmount(() => {
     <FootprintForm
       v-if="ui.form"
       :demo="isDemo"
+      ref="editor"
+      :draft-key="draftKey"
+      :resume="ui.form.resume"
       :key="formSeq"
       :mode="ui.form.mode"
       :prefill="ui.form.prefill"
@@ -1615,6 +1775,7 @@ onBeforeUnmount(() => {
     <AlbumImportModal
       v-if="ui.album && user"
       :reverse-enabled="config.hasAmap && !isDemo"
+      :existing-stops="footprints"
       :save-cluster="saveAlbumCluster"
       @close="closeAlbumImport"
       @done="onAlbumDone"
@@ -1634,7 +1795,9 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div class="modal-body">
-          <p class="close-desc">要把漫迹最小化到系统托盘继续在后台运行，还是直接退出？</p>
+          <p v-if="savingWork" class="close-desc">正在保存，请稍候。可以先最小化到托盘。</p>
+          <p v-else-if="unsavedWork" class="close-desc">足迹尚未保存，直接退出会丢失本次修改。</p>
+          <p v-else class="close-desc">要把漫迹最小化到系统托盘继续在后台运行，还是直接退出？</p>
           <p class="close-tip">最小化到托盘后程序仍在后台运行，点击任务栏右下角的漫迹图标即可重新打开；选择直接退出会结束程序。</p>
           <label class="close-remember">
             <input v-model="rememberClose" type="checkbox" />
@@ -1644,7 +1807,7 @@ onBeforeUnmount(() => {
         <footer class="modal-foot close-foot">
           <button type="button" class="btn ghost" @click="answerClose('cancel')">取消</button>
           <div class="close-foot-right">
-            <button type="button" class="btn ghost close-quit-btn" @click="answerClose('quit')">直接退出</button>
+            <button type="button" class="btn ghost close-quit-btn" :disabled="savingWork" @click="answerClose('quit')">直接退出</button>
             <button type="button" class="btn primary close-tray-btn" @click="answerClose('tray')">最小化到托盘</button>
           </div>
         </footer>
@@ -1663,6 +1826,13 @@ onBeforeUnmount(() => {
       </div>
     </transition>
 
+    <div v-if="recover && !ui.form && !pendingDelete" class="delete-undo glass" role="status">
+      <button class="link-btn" @click="resumeDraft">继续上次未保存的足迹</button>
+      <button class="link-btn" @click="removeDraft(draftScope+'/new'); recover=null">丢弃</button>
+    </div>
+    <div v-if="pendingDelete" class="delete-undo glass" role="status">
+      <span>即将删除「{{ pendingDelete.title }}」</span><button class="link-btn" @click="undoDelete">撤销</button>
+    </div>
     <!-- 轻提示 -->
     <div class="toast-stack">
       <transition-group name="toast">

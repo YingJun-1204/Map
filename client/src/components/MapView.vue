@@ -20,12 +20,15 @@ const props = defineProps({
   flyTarget: { type: Object, default: null }, // { lng, lat, zoom, keepZoom, padLeft, padRight, ts }
 });
 
-const emit = defineEmits(['map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change', 'effect-error']);
+const emit = defineEmits(['view-change','map-mounted','map-ready', 'select', 'map-click', 'temp-confirm', 'temp-detail', 'temp-refine', 'temp-close', 'route-play-change', 'effect-error']);
 
 const MIN_ZOOM = FIRST;
 const MAX_ZOOM = 18;
 
 const el = ref(null);
+const progress = ref(null);
+const speed = ref(1);
+const playing = ref(false);
 const desktop = window.manjiDesktop?.isDesktop === true;
 const offline = ref(desktop && !navigator.onLine);
 function updateNetwork() { offline.value = !navigator.onLine; }
@@ -154,9 +157,10 @@ function syncMarkers() {
   if (!map || !clusterGroup) return;
   cancelAnimationFrame(initialFrame);
   cancelAnimationFrame(markerFrame);
+  const previewId = props.tempPin?.footprintId ?? null; // 新建足迹预览期间由预览标记代替原标记，避免重叠
+  if (disposeLarge && props.footprints.length>=1500 && !previewId && disposeLarge.refresh?.(props.footprints, sigOf)) return;
   disposeLarge?.();
   disposeLarge = null;
-  const previewId = props.tempPin?.footprintId ?? null; // 新建足迹预览期间由预览标记代替原标记，避免重叠
   if (props.footprints.length >= 1500 && !workerFailed && window.Worker) {
     // 清掉上一册的真实标记。大册只对视口中的单点创建同款标记及照片绑定。
     if (markers.size) {
@@ -331,7 +335,7 @@ async function syncRoute() {
       if (stops.length < 2) return;
       routeLayer = new RouteLayer(map, {
         theme: props.theme,
-        onPlaybackChange: playing => emit('route-play-change', playing),
+        onPlaybackChange: value => { playing.value=value; emit('route-play-change', value); },
       });
     } catch (error) {
       console.warn('连线加载失败', error);
@@ -341,6 +345,7 @@ async function syncRoute() {
       loadingRoute = false;
     }
   }
+  routeLayer.onProgress = value => { if (progress.value) progress.value.value = value; };
   routeLayer.setStops(stops);
   routeLayer.setEnabled(true);
   routeReady.value = routeLayer.legs.length > 0;
@@ -370,6 +375,7 @@ function toggleRoutePlayback() {
       animate: true,
     });
   }
+  routeLayer.setSpeed(speed.value);
   return routeLayer.play();
 }
 
@@ -483,11 +489,12 @@ function renderTempPin() {
 function flyToTarget(t) {
   if (!t || !map) return;
   const zoom = t.keepZoom ? map.getZoom() : (t.zoom != null ? t.zoom : Math.min(Math.max(map.getZoom(), 14), 16));
-  const opts = { duration: 0.9 };
-  if (t.padLeft) opts.paddingTopLeft = L.point(t.padLeft, 96);
-  if (t.padBottom) opts.paddingBottomRight = L.point(t.padRight || 0, t.padBottom);
-  else if (t.padRight) opts.paddingBottomRight = L.point(t.padRight, 60);
-  map.flyTo([t.lat, t.lng], zoom, opts);
+  const opts = { duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.01 : 0.9 };
+  const target = L.latLng(t.lat,t.lng);
+  // flyTo 忽略 bounds padding，直接将可见区域中心的偏移换算到目标层级。
+  const top = t.padBottom ? 112 : t.padLeft ? 96 : 0;
+  const offset = L.point(((t.padRight||0)-(t.padLeft||0))/2, ((t.padBottom||0)-top)/2);
+  map.flyTo(map.unproject(map.project(target,zoom).add(offset),zoom),zoom,opts);
 }
 
 /* ----------------------------- zoom slider ----------------------------- */
@@ -568,6 +575,10 @@ onMounted(() => {
   map.on('zoom', syncZoom);
   map.on('zoomend', syncZoom);
   map.on('moveend', syncZoom);
+  map.on('moveend', () => {
+    const {lat,lng}=map.getCenter();
+    emit('view-change',{lat,lng,zoom:map.getZoom()});
+  });
 
   setTiles(props.mapStyle);
 
@@ -594,6 +605,7 @@ onMounted(() => {
   renderTempPin();
   if (props.flyTarget) flyToTarget(props.flyTarget);
 
+  emit('map-mounted');
   setTimeout(() => map?.invalidateSize(), 60);
 });
 
@@ -627,7 +639,29 @@ watch(() => props.selectedId, updateSelection);
 watch(() => props.tempPin, renderTempPin);
 watch(() => props.flyTarget, (t) => flyToTarget(t));
 
-defineExpose({ routeReady, locateUser, toggleRoutePlayback, stopRoutePlayback });
+function focusVisible(fp,height) {
+  if (!map || !fp || innerWidth>720) return;
+  const usableBottom = innerHeight-height-10;
+  const desiredY = Math.max(140, (108+usableBottom)/2+22);
+  const pin = map.latLngToContainerPoint([fp.lat,fp.lng]);
+  if (Math.abs(pin.y-desiredY)>3) map.panBy([pin.x-innerWidth/2, pin.y-desiredY],{animate:true,duration:0.24});
+}
+function overview(points=props.footprints, animate=true) {
+  if (!map) return;
+  if (!points.length) { map.setView([35.2,105.5], initialZoom,{animate});return; }
+  const bounds=L.latLngBounds(points.map(p=>[p.lat,p.lng]));
+  const mobile=innerWidth<=720;
+  map.fitBounds(bounds,{maxZoom:12,animate,paddingTopLeft:L.point(mobile?35:76,mobile?160:120),
+    paddingBottomRight:L.point(mobile?58:112,mobile?165:106)});
+}
+function restoreView(view) {
+  if (!map) return;
+  map.stop();
+  if (view && Number.isFinite(view.lat) && Number.isFinite(view.lng) && Number.isFinite(view.zoom)) {
+    map.setView([view.lat,view.lng],view.zoom,{animate:false});
+  } else overview(props.footprints,false);
+}
+defineExpose({ routeReady, overview, restoreView, focusVisible, locateUser, toggleRoutePlayback, stopRoutePlayback });
 </script>
 
 <template>
@@ -635,6 +669,12 @@ defineExpose({ routeReady, locateUser, toggleRoutePlayback, stopRoutePlayback })
   <div v-if="offline" class="offline-map-note glass" role="status">已离线 · 仅显示缓存的地图区域和缩放级别</div>
   <div v-else-if="mapNotice" class="offline-map-note map-notice glass" role="status">
     {{ mapNotice }} <button type="button" @click="retryTiles">重试</button>
+  </div>
+  <div v-if="playing" class="play-controls glass">
+    <input ref="progress" type="range" aria-label="旅程进度" min="0" max="1" step="0.001" value="0" @input="routeLayer?.seek(+$event.target.value)" />
+    <select v-model.number="speed" aria-label="播放速度" @change="routeLayer?.setSpeed(+$event.target.value)">
+      <option v-for="v in [0.5,1,2,4]" :value="v" :key="v">{{ v }}×</option>
+    </select>
   </div>
   <div class="zoom-slider glass" role="group" aria-label="地图缩放">
     <button type="button" class="zoom-step" title="放大" aria-label="放大" :disabled="zoomLevel >= MAX_ZOOM" @click="zoomBy(0.5)">+</button>

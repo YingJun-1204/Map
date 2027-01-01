@@ -1,16 +1,36 @@
 <script setup>
 import ProgressivePhoto from './ProgressivePhoto.vue';
 import { previewUrl, vThumbnail } from '../photos.js';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, nextTick } from 'vue';
 import { categoryMeta, formatDate, locationLine } from '../utils.js';
 
 const props = defineProps({
   footprint: { type: Object, default: null },
   routeBusy: { type: Boolean, default: false },
 });
-const emit = defineEmits(['close', 'edit', 'delete', 'photo', 'toggle-route']);
+const emit = defineEmits(['sheet-height','close', 'edit', 'delete', 'photo', 'toggle-route']);
 
 const confirming = ref(false);
+const sheet = ref(null);
+const expanded = ref(false);
+let startY=0;
+function dragStart(e) {
+  startY=e.clientY;
+  e.currentTarget.setPointerCapture(e.pointerId);
+}
+function dragEnd(e) {
+  const dy=e.clientY-startY;
+  if (dy>85 && !expanded.value) emit('close');
+  else expanded.value=Math.abs(dy)<10 ? !expanded.value : dy<0;
+}
+watch([expanded,()=>props.footprint?.id],async ([,id],prev,onCleanup)=>{
+  if (!id) { expanded.value=false;return; }
+  await nextTick();
+  if (!sheet.value || innerWidth>720) return;
+  const align=()=>emit('sheet-height',sheet.value?.offsetHeight||0);
+  const timer=setTimeout(align,prev?.[1]===id?280:980);
+  onCleanup(()=>clearTimeout(timer));
+},{immediate:true});
 
 const meta = computed(() => categoryMeta(props.footprint?.category));
 const cover = computed(() => props.footprint?.photos?.[0]?.url || '');
@@ -22,7 +42,8 @@ watch(() => props.footprint?.id, () => { confirming.value = false; });
 
 <template>
   <transition name="slide-right" appear>
-    <aside v-if="footprint" class="panel detail-panel" :aria-label="footprint.title">
+    <aside v-if="footprint" ref="sheet" class="panel detail-panel" :class="{expanded}" :aria-label="footprint.title">
+      <button class="sheet-handle" type="button" :aria-label="expanded?'收起详情':'展开详情'" :aria-expanded="expanded" @pointerdown="dragStart" @pointerup="dragEnd" @click="!$event.detail && (expanded=!expanded)"><i></i></button>
       <div class="detail-hero" :class="{ 'no-photo': !cover }">
         <ProgressivePhoto v-if="cover" :key="cover" :photo="footprint.photos[0]" :alt="footprint.title" title="查看大图" @click="emit('photo', 0)" />
         <div v-else class="detail-hero-fallback" :style="{ background: meta.color }"><span>{{ meta.emoji }}</span></div>

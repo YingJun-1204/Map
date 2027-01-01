@@ -51,7 +51,7 @@ const stats = computed(() => {
   const byYearMap = new Map(), catCount = new Map();
   let first = '', last = '';
   for (const f of fps) {
-    photoCount += f.photos?.length || 0;
+    photoCount += f.photoCount ?? f.photos?.length ?? 0;
     const city = (f.city || f.province || '').trim();
     const province = (f.province || '').trim();
     if (city) cities.add(city);

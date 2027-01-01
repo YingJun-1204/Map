@@ -6,7 +6,7 @@
   "identifier": "cn.yingzhengyu.manji",
   "mainBinaryName": "Manji",
   "productName": "漫迹",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE0MjM3MDQ1MzAyMDJEOTUKUldTVkxTQXdSWEFqRkZRS3NpbnY3OXJRbzFidU9pTmJpaWIzODBxQWVzNUJBUUhJa3NPMVpjd3MK",

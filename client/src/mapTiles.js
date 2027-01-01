@@ -2,8 +2,14 @@ import L from 'leaflet';
 
 const desktop = window.manjiDesktop?.isDesktop === true;
 const RETRY = [350, 1200];
-const INITIAL_ACTIVE = desktop ? 6 : 12;
-const MAX_ACTIVE = desktop || navigator.connection?.saveData ? INITIAL_ACTIVE : 20;
+function limits() {
+  const net = navigator.connection;
+  if (desktop) return [6,6];
+  if (net?.saveData || /2g/.test(net?.effectiveType || '')) return [4,6];
+  if (net?.effectiveType==='3g'||net?.rtt>350) return [6,10];
+  if (net?.rtt>=150 || net?.downlink<=3) return [6,14];
+  return [12,20];
+}
 const SLOW_MS = 2200;
 const FAILURE_LIMIT = 6;
 
@@ -12,7 +18,7 @@ export const MapTiles = L.TileLayer.extend({
   onAdd(map) {
     this.jobs = new Map();
     this.failedTiles = new Set();
-    this.capacity = INITIAL_ACTIVE;
+    [this.capacity,this.maximum]=limits();
     this.probing = false;
     this.recent = new Map();
     this.running = this.failures = 0;
@@ -40,6 +46,7 @@ export const MapTiles = L.TileLayer.extend({
     this.off('tileabort tileunload', this.cancelTile, this);
     this.recent.clear();
     this.failedTiles.clear();
+    this.jobs.clear();
     this.closing = false;
     this.fire('mapstatus', { message: '' });
   },
@@ -168,7 +175,9 @@ export const MapTiles = L.TileLayer.extend({
     this.release(job);
     if (!error) {
       // 首批中心瓦片成功后再逐渐放开外围吞吐，不让慢连接把后续请求切成多轮。
-      this.capacity = Math.min(MAX_ACTIVE, this.capacity + 1);
+      const elapsed=performance.now()-job.started;
+      this.capacity=elapsed>1800 ? Math.max(limits()[0],this.capacity-1) :
+        Math.min(this.maximum,this.capacity+1);
       this.failures = 0;
       this.probing = this.paused = false;
       clearTimeout(this.probeTimer);
@@ -193,7 +202,7 @@ export const MapTiles = L.TileLayer.extend({
   pause() {
     if (this.paused) return;
     this.paused = true;
-    this.capacity = INITIAL_ACTIVE;
+    [this.capacity,this.maximum]=limits();
     // 连续失败只放一个探测请求，恢复后才继续批量下载。
     this.probeTimer = setTimeout(() => {
       if (!this._map || !this.paused) return;

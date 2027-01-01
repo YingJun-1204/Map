@@ -6,7 +6,12 @@ pub fn open(path: &Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.execute_batch("PRAGMA auto_vacuum=FULL;PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;
  CREATE TABLE IF NOT EXISTS tiles(id TEXT PRIMARY KEY,type TEXT NOT NULL,data BLOB NOT NULL,expires INTEGER NOT NULL,staleUntil INTEGER NOT NULL,used INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS tile_lru ON tiles(used);")?;
+ CREATE INDEX IF NOT EXISTS tile_lru ON tiles(used);
+ CREATE TABLE IF NOT EXISTS tile_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL);
+ INSERT OR REPLACE INTO tile_usage SELECT 1,COALESCE(SUM(length(data)),0) FROM tiles;
+ CREATE TRIGGER IF NOT EXISTS tile_add AFTER INSERT ON tiles BEGIN UPDATE tile_usage SET bytes=bytes+length(new.data); END;
+ CREATE TRIGGER IF NOT EXISTS tile_del AFTER DELETE ON tiles BEGIN UPDATE tile_usage SET bytes=bytes-length(old.data); END;
+ CREATE TRIGGER IF NOT EXISTS tile_change AFTER UPDATE OF data ON tiles BEGIN UPDATE tile_usage SET bytes=bytes+length(new.data)-length(old.data); END;")?;
     Ok(c)
 }
 pub fn cache(app: &State, clear: bool) -> Result<Value> {
@@ -16,7 +21,7 @@ pub fn cache(app: &State, clear: bool) -> Result<Value> {
         c.execute("DELETE FROM tiles", [])?;
     }
     Ok(c.query_row(
-        "SELECT count(*),coalesce(sum(length(data)),0) FROM tiles",
+        "SELECT (SELECT count(*) FROM tiles),bytes FROM tile_usage WHERE id=1",
         [],
         |r| Ok(json!({"count":r.get::<_,i64>(0)?,"bytes":r.get::<_,i64>(1)?,"limit":LIMIT})),
     )?)
@@ -119,8 +124,8 @@ async fn download(app: &State, key: &str, url: String, epoch: u64) -> Option<Ima
     let db = app.tiles.lock().unwrap();
     if epoch == app.epoch.load(Ordering::SeqCst) {
         if max==0||policy.contains("no-store")||policy.contains("no-cache")||strict&&ttl==0{let _=db.execute("DELETE FROM tiles WHERE id=?",[key]);}
- else if db.execute("INSERT OR REPLACE INTO tiles(id,type,data,expires,staleUntil,used) VALUES(?,?,?,?,?,?)",params![key,kind,data,expires,stale,now]).is_ok(){
- while db.query_row("SELECT sum(length(data)) FROM tiles",[],|r|r.get::<_,i64>(0)).unwrap_or(0)>LIMIT{
+ else if db.execute("INSERT INTO tiles(id,type,data,expires,staleUntil,used) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET type=excluded.type,data=excluded.data,expires=excluded.expires,staleUntil=excluded.staleUntil,used=excluded.used",params![key,kind,data,expires,stale,now]).is_ok(){
+ while db.query_row("SELECT bytes FROM tile_usage WHERE id=1",[],|r|r.get::<_,i64>(0)).unwrap_or(0)>LIMIT{
  if db.execute("DELETE FROM tiles WHERE id IN (SELECT id FROM tiles ORDER BY used LIMIT 32)",[]).unwrap_or(0)==0{break}
  }
  }
@@ -264,4 +269,21 @@ pub async fn places(app: &State, path: &str, method: &str, v: &Value) -> Result<
         }
         Ok(json!({"provider":"amap","raw":data}))
     }
+}
+
+#[test]
+fn tile_usage_tracks_replace_and_clear() -> Result<()> {
+    let c = open(Path::new(":memory:"))?;
+    let usage = || {
+        c.query_row("SELECT bytes FROM tile_usage WHERE id=1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    c.execute("INSERT INTO tiles VALUES('a','png',zeroblob(9),0,0,0)", [])?;
+    assert_eq!(usage()?, 9);
+    c.execute("INSERT INTO tiles VALUES('a','png',zeroblob(3),0,0,0) ON CONFLICT(id) DO UPDATE SET data=excluded.data",[])?;
+    assert_eq!(usage()?, 3);
+    c.execute("DELETE FROM tiles", [])?;
+    assert_eq!(usage()?, 0);
+    Ok(())
 }

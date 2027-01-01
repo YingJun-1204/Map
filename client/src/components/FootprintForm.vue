@@ -1,4 +1,5 @@
 <script setup>
+import { readDraft, saveDraft, removeDraft } from '../drafts.js';
 import { previewUrl, vThumbnail } from '../photos.js';
 import { computed, onBeforeUnmount, ref, watch, nextTick } from 'vue';
 import { CATEGORIES, compressImage, todayStr } from '../utils.js';
@@ -6,6 +7,8 @@ import { CATEGORIES, compressImage, todayStr } from '../utils.js';
 const MAX_PHOTOS = 10;
 
 const props = defineProps({
+  draftKey: String,
+  resume: Boolean,
   demo: { type: Boolean, default: false },
   mode: { type: String, default: 'add' }, // 'add' | 'edit'
   prefill: { type: Object, default: () => ({}) },
@@ -60,6 +63,53 @@ watch(() => props.footprint, (latest, base) => {
   nextTick(() => notice.value?.scrollIntoView({ block: 'nearest' }));
 });
 
+const values = () => Object.fromEntries(Object.entries(fields).map(([k,v]) => [k,v.value]));
+const original = JSON.stringify(values());
+const changed = computed(() => original !== JSON.stringify(values()) || newFiles.value.length > 0 ||
+  processing.value > 0 || existing.value.some(p => p.remove));
+const confirmClose = ref(false);
+const saved = ref(readDraft(props.draftKey));
+function persist() {
+  if (!changed.value) return;
+  const ok = saveDraft(props.draftKey, { values: values(), revision: props.footprint?.revision,
+    files: newFiles.value.length + processing.value });
+  if (ok === false) localError.value = '无法暂存草稿，请在离开前保存';
+}
+watch([changed, values, processing, () => newFiles.value.length], () => {
+  if (changed.value) { saved.value = null; persist(); }
+  else removeDraft(props.draftKey);
+}, { flush: 'post' });
+function restore() {
+  const draft = saved.value;
+  saved.value = null;
+  for (const [k,v] of Object.entries(fields)) {
+    if (typeof draft.values[k] !== typeof v.value) continue;
+    if (props.footprint && draft.revision !== props.footprint.revision && v.value !== draft.values[k])
+      conflicts.value.push({ key:k, value:v.value });
+    v.value = draft.values[k];
+  }
+  if (conflicts.value.length) reviewed.value = true;
+  if (draft.files) localError.value = '文字已恢复，请重新选择照片';
+}
+if (props.resume && saved.value) restore();
+function requestClose() {
+  if (props.saving || processing.value) { localError.value = '请等待照片处理完成'; return; }
+  if (confirmClose.value) { confirmClose.value = false; return; }
+  if (changed.value) { confirmClose.value = true; return; }
+  emit('close');
+}
+function discard() {
+  removeDraft(props.draftKey);
+  emit('close');
+}
+function beforeLeave(e) {
+  if (!changed.value && !props.saving) return;
+  persist();
+  e.preventDefault();
+  e.returnValue = true;
+}
+window.addEventListener('beforeunload',beforeLeave);
+defineExpose({ requestClose, changed, processing, persist });
 function resolveField(item, useLatest) {
   if (useLatest) fields[item.key].value = item.value;
   conflicts.value = conflicts.value.filter(c => c.key !== item.key);
@@ -175,24 +225,29 @@ function submit() {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload',beforeLeave);
   unmounted = true;
   newFiles.value.forEach((n) => URL.revokeObjectURL(n.url));
 });
 </script>
 
 <template>
-  <div class="modal-mask" @mousedown.self="!saving && emit('close')">
+  <div class="modal-mask" @mousedown.self="requestClose">
     <div class="modal-card form-card" role="dialog" aria-modal="true">
       <header class="modal-head">
         <div>
           <span class="modal-kicker">{{ mode === 'edit' ? 'EDIT FOOTPRINT' : 'NEW FOOTPRINT' }}</span>
           <h2 class="serif">{{ mode === 'edit' ? '编辑足迹' : '记录新足迹' }}</h2>
         </div>
-        <button type="button" class="icon-btn" title="关闭" :disabled="saving" @click="emit('close')">
+        <button type="button" class="icon-btn" title="关闭" :disabled="saving" @click="requestClose">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </header>
 
+      <div v-if="saved" class="draft-bar">发现未保存的文字
+        <button class="link-btn" @click="restore">恢复草稿</button>
+        <button class="link-btn" @click="removeDraft(draftKey); saved = null">忽略</button>
+      </div>
       <div class="modal-body">
         <div v-if="demo" class="auth-hint">体验中 · 足迹和照片不会上传，刷新或退出后清空。</div>
         <label class="field">
@@ -291,8 +346,13 @@ onBeforeUnmount(() => {
         <div v-if="localError || error" class="form-error">{{ localError || error }}</div>
       </div>
 
-      <footer class="modal-foot">
-        <button type="button" class="btn ghost" :disabled="saving" @click="emit('close')">取消</button>
+      <footer v-if="confirmClose" class="modal-foot draft-bar" role="alert">
+        <span>放弃未保存的修改？</span>
+        <button class="btn ghost" @click="discard">放弃</button>
+        <button class="btn primary" @click="confirmClose=false">继续编辑</button>
+      </footer>
+      <footer v-else class="modal-foot">
+        <button type="button" class="btn ghost" :disabled="saving" @click="requestClose">取消</button>
         <button type="button" class="btn primary" :disabled="saving || processing > 0 || conflicts.length > 0" @click="submit">
           {{ saving ? '保存中…' : (processing > 0 ? '照片处理中…' : (mode === 'edit' ? '保存修改' : '点亮足迹')) }}
         </button>

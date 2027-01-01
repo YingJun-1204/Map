@@ -51,5 +51,7 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 
 CREATE INDEX IF NOT EXISTS idx_footprints_user ON footprints(user_id, visit_date);
+CREATE INDEX IF NOT EXISTS idx_photo_filename ON photos(filename);
+CREATE INDEX IF NOT EXISTS idx_thumb_filename ON photos(thumb_filename);
 CREATE INDEX IF NOT EXISTS idx_photos_footprint ON photos(footprint_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_email_codes_lookup ON email_codes(email, purpose, created_at);

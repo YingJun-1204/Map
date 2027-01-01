@@ -111,6 +111,9 @@ export function openWebBooks(db) {
         if (req.body?.name !== current.name || req.body.footprints !== footprints || req.body.photos !== photos) {
           fail(409, '名称或记录数量已变化，请刷新后确认');
         }
+        // 自增 ID 可检测等量替换，版本总和可检测数量不变的原地编辑。
+        const version = db.prepare("SELECT COALESCE(MAX(id),0)||':'||COALESCE(SUM(revision),0) AS token FROM footprints WHERE user_id=? AND book_id=?").get(uid,id);
+        if (req.body.version !== version.token) fail(409, '册内足迹已变化，请刷新后确认');
         const index = books.findIndex(b => b.id === id);
         retirePhotos(db.prepare(`SELECT p.filename, p.thumb_filename FROM photos p
           JOIN footprints f ON f.id=p.footprint_id WHERE f.user_id=? AND f.book_id=?`).all(uid, id));

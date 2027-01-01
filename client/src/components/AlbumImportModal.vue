@@ -17,6 +17,7 @@ const TILE_URL = 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1
 
 const props = defineProps({
   reverseEnabled: { type: Boolean, default: true },
+  existingStops: {type:Array,default:()=>[]},
   saveCluster: { type: Function, required: true },
 });
 const emit = defineEmits(['close', 'done', 'busy']);
@@ -46,6 +47,7 @@ const analyzeError = ref('');
 const importing = ref(false);
 const importTotal = ref(0);
 const importDone = ref(0);
+const preparingIndex = ref(0);
 const importLabel = ref('');
 const importError = ref('');
 const prepPercent = ref(0);
@@ -76,15 +78,14 @@ const skippedPhotoCount = computed(() => {
 });
 const progressPct = computed(() => {
   if (!importing.value || !importTotal.value) return 0;
-  const p = (importDone.value + prepPercent.value) / importTotal.value;
+  const p = (preparingIndex.value + prepPercent.value) / importTotal.value;
   return Math.min(98, Math.max(4, Math.round(p * 100)));
 });
 const canPrimary = computed(() =>
   !importing.value && !remainingClusters.value.some(invalidCount) && (remainingClusters.value.length > 0 || savedClusters.value.length > 0));
 const primaryText = computed(() => {
   if (importing.value) {
-    const now = Math.min(importTotal.value, importDone.value + 1);
-    return `正在生成 ${now} / ${importTotal.value}…`;
+    return `已保存 ${importDone.value} / ${importTotal.value} · 剩余 ${importTotal.value-importDone.value} 站`;
   }
   if (!remainingClusters.value.length) return '完成';
   return savedClusters.value.length
@@ -528,6 +529,16 @@ async function ingestFiles(files, run) {
 
   const editable = groups.map(({ ids, ...group }, idx) =>
     editableCluster({ ...group, photos: ids.map(id => byId.get(id)) }, idx));
+  // 相同名称和大小只能作为提示，避免误删连拍、扫描件或改名文件。
+  const seen = new Set();
+  for (const file of files) seen.add(file.name+'|'+file.size);
+  if (seen.size < files.length) parseWarnings.value.push('有 '+(files.length-seen.size)+' 张同名同大小的照片，请核对后导入');
+  const stopKey = f => [f.visitDate,Number(f.lat).toFixed(4),Number(f.lng).toFixed(4)].join('|');
+  const known = new Set(props.existingStops.map(stopKey));
+  for (const c of editable) {
+    if (known.has(stopKey(c))) c.possibleDuplicate=true;
+    known.add(stopKey(c));
+  }
   clusters.value = editable;
   pending.value = valid
     .filter((p) => !p.hasGps)
@@ -678,12 +689,31 @@ async function confirmImport() {
   const runSavedBefore = savedFootprints.length;
 
   try {
+    let group = [], count = 0;
+    async function flush() {
+      if (!group.length) return;
+      if (disposed) throw new Error('窗口已关闭');
+      const saved=await props.saveCluster(group.map(g=>g.payload));
+      for (const [index,{c,list}] of group.entries()) {
+        const fp=saved[index];
+        c.savedId=fp.id;
+        savedFootprints.push(fp);
+        savedPhotoTotal+=list.length;
+        pending.value=pending.value.filter(p=>p.assignTo!==c.id || p.skip);
+        c.photos=list;
+        for(const p of pending.value) if(p.assignTo===c.id) p.assignTo=null;
+        importDone.value++;
+      }
+      group=[]; count=0;
+    }
     for (let i = 0; i < targets.length; i++) {
       const c = targets[i];
       if (disposed) throw new Error('窗口已关闭');
       const label = c.title.trim();
-      importLabel.value = label;
       const list = clusterPhotoList(c).filter((p) => p && p.file);
+      if (count+list.length>10 || group.length>=5) await flush();
+      preparingIndex.value = i;
+      importLabel.value = label;
       const prepared = await preparePhotos(list);
       if (disposed) throw new Error('窗口已关闭');
       if (prepared.length !== list.length) {
@@ -706,16 +736,10 @@ async function confirmImport() {
         newFiles: prepared.map((p) => ({ file: p.file, thumb: p.thumb })),
         removePhotoIds: [],
       };
-      const res = await props.saveCluster(payload);
-      const fp = res?.footprint || null;
-      c.savedId = fp?.id ?? `saved-${i}-${Date.now()}`;
-      if (fp) savedFootprints.push(fp);
-      savedPhotoTotal += prepared.length;
-      pending.value = pending.value.filter(p => p.assignTo !== c.id || p.skip);
-      c.photos = list;
-      for (const p of pending.value) if (p.assignTo === c.id) p.assignTo = null;
-      importDone.value = i + 1;
+      group.push({c,list,payload});
+      count+=list.length;
     }
+    await flush();
 
     importing.value = false;
     emit('busy', false);
@@ -951,6 +975,7 @@ onBeforeUnmount(() => {
                     </label>
                   </div>
 
+                  <div v-if="c.possibleDuplicate" class="ac-note">同一天已有附近的足迹，请核对是否重复</div>
                   <div class="ac-meta">
                     <label class="ac-meta-item">
                       <span>日期</span>
@@ -1060,7 +1085,7 @@ onBeforeUnmount(() => {
           <div class="album-foot-info" :class="{ busy: importing }">
             <template v-if="importing">
               <span class="album-dot" aria-hidden="true"></span>
-              正在生成「{{ importLabel }}」 · 第 {{ Math.min(importTotal, importDone + 1) }} / {{ importTotal }} 个足迹
+              正在生成「{{ importLabel }}」 · 第 {{ Math.min(importTotal, preparingIndex + 1) }} / {{ importTotal }} 个足迹
             </template>
             <template v-else-if="remainingClusters.length">
               将生成 <b>{{ remainingClusters.length }}</b> 个足迹 · 归档 <b>{{ activePhotoCount }}</b> 张照片

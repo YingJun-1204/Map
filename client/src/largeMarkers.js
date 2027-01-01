@@ -132,5 +132,26 @@ export function mountLargeMarkers({ map, points, pin, forget, clusterIcon, spide
   } catch {
     queueMicrotask(fail);
   }
+  // 空间索引只依赖点的顺序和位置。原地替换对象引用，只有图钉外观改变才换节点。
+  dispose.refresh = (next, signature) => {
+    if (disposed || expanded || next.length !== points.length) return false;
+    for (let i=0;i<next.length;i++) {
+      const old=points[i], fp=next[i];
+      if (old.id!==fp.id || old.lat!==fp.lat || old.lng!==fp.lng) return false;
+    }
+    let dirty=false;
+    for (let i=0;i<next.length;i++) {
+      const old=points[i], fp=next[i];
+      if (fp===old) continue;
+      points[i]=fp;
+      const entry=visible.get(i);
+      if (entry?.id===fp.id && signature(old)!==signature(fp)) {
+        remove(i,entry);
+        dirty=true;
+      }
+    }
+    if (dirty) render();
+    return true;
+  };
   return dispose;
 }

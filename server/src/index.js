@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import compression from 'compression';
+import { precompressed } from './precompressed.js';
 import { randomUUID } from 'node:crypto';
 import { openLocalBooks } from './local-books.js';
 import { emailError } from './account.js';
@@ -578,7 +579,28 @@ const listPhotos = db.prepare(`
   ORDER BY f.visit_date DESC, f.id DESC, p.sort_order ASC, p.id ASC
 `);
 
+// 地图/时间线共用一份摘要，只查封面文件。旧客户端仍能请求完整格式。
+const summaries = db.prepare(`SELECT f.id,f.title,f.revision,f.address,f.city,f.province,f.lat,f.lng,
+  f.category,f.visit_date,f.in_route,f.route_mode,substr(f.notes,1,48) notes,length(f.notes)>48 truncated,
+  (SELECT COUNT(*) FROM photos WHERE footprint_id=f.id) photoCount,
+  p.id coverId,p.filename,p.thumb_filename,p.original_name
+  FROM footprints f LEFT JOIN photos p ON p.id=(
+    SELECT id FROM photos WHERE footprint_id=f.id ORDER BY sort_order,id LIMIT 1)
+  WHERE f.${inBook} ORDER BY f.visit_date DESC,f.id DESC`);
+app.get('/api/footprints/:id', requireBook, (req,res) => {
+  const footprint = getFootprintForUser(Number(req.params.id),req);
+  if (!footprint) throw httpError(404,'足迹不存在或已删除');
+  res.set('Cache-Control','private, no-store').json({footprint});
+});
 function sendFootprints(req, res) {
+  res.set('Cache-Control','private, no-store');
+  if (req.get('X-Manji-View') === 'summary') {
+    const footprints = summaries.all(...scope(req)).map(row => ({
+      ...serializeFootprint(row, row.coverId ? [{...row,id:row.coverId}] : []),
+      photoCount: row.photoCount, partial: Boolean(row.truncated || row.photoCount>1),
+    }));
+    return res.json({bookState:local ? local.state() : req.books,footprints});
+  }
   const rows = listFootprints.all(...scope(req));
   const photoRows = listPhotos.all(...scope(req));
   const byFootprint = new Map();
@@ -602,24 +624,39 @@ app.post('/api/footprints', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asy
   const incoming = [...files.photos, ...files.thumbs];
   let committed = false;
   try {
-    const data = validateFootprintBody(req.body);
+    const batch = req.body.batch != null;
+    let rows;
+    try { rows = batch ? JSON.parse(req.body.batch) : [{fields:req.body,count:files.photos.length}]; }
+    catch { throw httpError(400,'导入信息无效'); }
+    if (!Array.isArray(rows) || !rows.length || rows.length>10 ||
+        rows.some(r=>!r?.fields || !Number.isInteger(r.count) || r.count < (batch?1:0)) ||
+        rows.reduce((n,r)=>n+r.count,0)!==files.photos.length ||
+        (batch && files.thumbs.length && files.thumbs.length!==files.photos.length))
+      throw httpError(400,'导入照片数量不匹配');
+    const records = rows.map(row=>({data:validateFootprintBody(row.fields), count:row.count}));
     const addBytes = uploadedBytes(files);
     assertQuota(storageUsage(req.user.id).usedBytes, addBytes);
     await stagePhotos(incoming);
     const ts = nowIso();
-    let id, usage;
+    const ids=[];
+    let usage;
     db.exec('BEGIN IMMEDIATE');
     try {
       // 配额检查放在事务内，避免并发上传同时通过检查导致超额
       usage = storageUsage(req.user.id);
       assertQuota(usage.usedBytes, addBytes);
       webBooks?.ensureExists(req.user.id, req.bookId);
-      const info = db.prepare(
-        `INSERT INTO footprints (user_id, ${local ? '' : 'book_id, '}title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
-         VALUES (${local ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(...scope(req), data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
-      id = Number(info.lastInsertRowid);
-      insertPhotos(id, 0, files, ts);
+      let offset=0;
+      for (const {data,count} of records) {
+        const info = db.prepare(
+          `INSERT INTO footprints (user_id, ${local ? '' : 'book_id, '}title, address, city, province, lat, lng, category, visit_date, notes, in_route, created_at, updated_at)
+           VALUES (${local ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(...scope(req), data.title, data.address, data.city, data.province, data.lat, data.lng, data.category, data.visitDate, data.notes, data.inRoute ? 1 : 0, ts, ts);
+        const id = Number(info.lastInsertRowid);
+        insertPhotos(id,0,{photos:files.photos.slice(offset,offset+count),thumbs:files.thumbs.slice(offset,offset+count)},ts);
+        offset+=count;
+        ids.push(id);
+      }
       commitPhotos(incoming);
       db.exec('COMMIT');
       committed = true;
@@ -631,7 +668,8 @@ app.post('/api/footprints', requireBook, uploadPhotos.fields(UPLOAD_FIELDS), asy
     const storage = storagePayload(req.user.id, {
       usedBytes: usage.usedBytes + addBytes, photoCount: usage.photoCount + files.photos.length,
     });
-    res.status(201).json({ footprint: getFootprintForUser(id, req), storage });
+    const saved=ids.map(id=>getFootprintForUser(id,req));
+    res.status(201).json(batch ? {footprints:saved,storage} : {footprint:saved[0],storage});
   } finally {
     await finishPhotos(incoming, committed);
   }
@@ -776,6 +814,9 @@ app.delete('/api/footprints/:id', requireBook, asyncRoute(async (req, res) => {
   const id = Number(req.params.id);
   db.exec('BEGIN IMMEDIATE');
   try {
+    const row = db.prepare(`SELECT revision FROM footprints WHERE id = ? AND ${inBook}`).get(id, ...scope(req));
+    if (!row) throw httpError(404, '这条足迹不存在或已被删除');
+    if (req.body?.revision !== row.revision) throw httpError(409, '这条足迹已更新，请核对后再删除');
     const photos = photosOfFootprint(id);
     const result = db.prepare(`DELETE FROM footprints WHERE id = ? AND ${inBook}`).run(id, ...scope(req));
     if (!result.changes) throw httpError(404, '这条足迹不存在或已被删除');
@@ -849,6 +890,7 @@ for (const prefix of ['/api/photos', '/uploads']) {
 
 const distIndex = path.join(config.clientDist, 'index.html');
 if (fs.existsSync(distIndex)) {
+  app.use('/assets', precompressed(config.clientDist));
   app.use(express.static(config.clientDist, {
     index: false,
     setHeaders(res, filePath) {

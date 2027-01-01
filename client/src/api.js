@@ -1,3 +1,5 @@
+import { takeStartupRead } from './boot.js';
+
 async function parseResponse(res) {
   const type = res.headers.get('content-type') || '';
   if (res.ok && !type.includes('application/json')) throw new Error('服务返回异常，请重试');
@@ -17,6 +19,7 @@ const bookPath = window.manjiDesktop?.isDesktop ? '/api/local/book' : '/api/book
 async function request(path, { method = 'GET', body, book = bookId, signal } = {}) {
   if (window.manjiDesktop?.request) return window.manjiDesktop.request(path, method, book, body, signal);
   const opts = { method, signal, credentials: 'same-origin', headers: {} };
+  if ((path === '/api/footprints' && method === 'GET') || path.startsWith('/api/book')) opts.headers['X-Manji-View'] = 'summary';
   if (book) opts.headers['X-Manji-Book'] = String(book);
   if (body instanceof FormData) {
     opts.body = body;
@@ -26,7 +29,8 @@ async function request(path, { method = 'GET', body, book = bookId, signal } = {
   }
   let res;
   try {
-    res = await fetch(path, opts);
+    const early = method === 'GET' && takeStartupRead(path);
+    res = early && await early || await fetch(path, opts);
   } catch {
     if (signal?.aborted) throw new Error('请求超时，请重试');
     throw new Error('网络连接失败，请确认后端服务已启动');
@@ -58,12 +62,13 @@ export const api = {
   changePassword: (currentPassword, newPassword) => request('/api/account/password', { method: 'POST', body: { currentPassword, newPassword } }),
   bindEmailCode: (email) => request('/api/account/email-code', { method: 'POST', body: { email } }),
   bindEmail: (email, code) => request('/api/account/email', { method: 'POST', body: { email, code } }),
+  footprint: id => read('/api/footprints/' + id),
   listFootprints: () => read('/api/footprints', 15000),
   createFootprint: (formData) => request('/api/footprints', { method: 'POST', body: formData }),
   updateFootprint: (id, formData) => request(`/api/footprints/${id}`, { method: 'PUT', body: formData }),
   setFootprintRoute: (id, inRoute, revision) => request(`/api/footprints/${id}/route`, { method: 'PATCH', body: { inRoute, revision } }),
   saveRoute: changes => request('/api/route', { method: 'PUT', body: { changes } }),
-  deleteFootprint: (id) => request(`/api/footprints/${id}`, { method: 'DELETE' }),
+  deleteFootprint: (id, revision) => request(`/api/footprints/${id}`, { method: 'DELETE', body: { revision } }),
   reverse: (lng, lat) => request(`/api/reverse?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`),
   tileCache: () => request('/api/local/tile-cache'),
   clearTileCache: () => request('/api/local/tile-cache', { method: 'DELETE' }),

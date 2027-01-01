@@ -177,7 +177,10 @@ try {
     }
   ` });
   await browser.reload();
-  await browser.waitFor("document.querySelector('.fog-legend b')?.textContent === '65' && document.querySelector('.fp-marker') && window.fogDraws");
+  // 刷新后恢复上一站的近景，先验证视角，再把新的测试数据完整放入视口。
+  await browser.waitFor("document.querySelector('.fog-legend b')?.textContent === '65' && +document.querySelector('.zoom-range').value >= 14 && window.fogDraws");
+  await browser.click('.overview');
+  await browser.waitFor("document.querySelector('.fp-marker') && +document.querySelector('.zoom-range').value < 10");
   await sleep(500);
   const point = await browser.eval(`(() => {
     const pin = document.querySelector('.fp-marker').getBoundingClientRect();

@@ -4,7 +4,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicU64, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{
@@ -80,6 +83,7 @@ struct State {
     db: Mutex<rusqlite::Connection>,
     tiles: Mutex<rusqlite::Connection>,
     epoch: AtomicU64,
+    editing: AtomicBool,
     prefs: Mutex<Value>,
     key: Mutex<String>,
     http: reqwest::Client,
@@ -102,6 +106,7 @@ impl State {
             db: Mutex::new(db::open(&root.join("data/travel.db"))?),
             tiles: Mutex::new(tiles),
             epoch: AtomicU64::new(0),
+            editing: AtomicBool::new(false),
             key: Mutex::new(key),
             prefs: Mutex::new(read(&root.join("preview.json"))),
             root,
@@ -138,17 +143,20 @@ async fn request(
     method: String,
     book: Option<i64>,
     body: Value,
-) -> Result<Value> {
+) -> Result<tauri::ipc::Response> {
+    let json_response = |v: Value| tauri::ipc::Response::new(v.to_string());
     if path.starts_with("/api/search?")
         || path.starts_with("/api/reverse?")
         || path == "/api/settings/amap"
     {
-        return network::places(&app.state::<State>(), &path, &method, &body).await;
+        return network::places(&app.state::<State>(), &path, &method, &body)
+            .await
+            .map(json_response);
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
         if path == "/api/local/tile-cache" {
-            return network::cache(&state, method == "DELETE");
+            return network::cache(&state, method == "DELETE").map(json_response);
         }
         db::run(&state, &path, &method, book, &body)
     })
@@ -161,6 +169,16 @@ fn show(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+fn request_quit(app: &AppHandle) {
+    if app.state::<State>().editing.load(Ordering::Relaxed) {
+        show(app);
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval("window.manjiDesktop?.askClose()");
+            return;
+        }
+    }
+    quit(app)
 }
 fn quit(app: &AppHandle) {
     app.remove_tray_by_id("manji");
@@ -177,6 +195,10 @@ fn discard(state: tauri::State<State>, tokens: Vec<String>) {
 fn desktop(window: WebviewWindow, action: String, remember: bool) -> Result<Value> {
     let app = window.app_handle();
     let state = app.state::<State>();
+    if action == "protect" || action == "unprotect" {
+        state.editing.store(action == "protect", Ordering::Relaxed);
+        return Ok(Value::Null);
+    }
     let mut prefs = state.prefs.lock().unwrap();
     if action == "notice" {
         return Ok(json!(prefs["notice"] == true));
@@ -312,7 +334,7 @@ fn main() {
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, e| {
                         if e.id.as_ref() == "quit" {
-                            quit(app)
+                            request_quit(app)
                         } else {
                             show(app)
                         }
@@ -339,7 +361,7 @@ fn main() {
                 let app = w.app_handle();
                 let action = app.state::<State>().prefs.lock().unwrap()["close"].clone();
                 match action.as_str() {
-                    Some("quit") => quit(app),
+                    Some("quit") => request_quit(app),
                     Some("tray") => {
                         let _ = w.hide();
                     }

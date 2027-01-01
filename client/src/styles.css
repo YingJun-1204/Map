@@ -2930,3 +2930,77 @@ html.dark .album-pin.is-active { box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.45), 0 6p
   gap: 12px; font-size: 14px; border-radius: 16px;
 }
 .logout-status button { flex: none; }
+
+/* 复用原有的纸色、按钮和毛玻璃。 */
+.draft-bar { display:flex; align-items:center; justify-content:flex-end; gap:12px; flex-wrap:wrap; padding:12px 20px; color:var(--ink-2); background:var(--accent-soft); font-size:14px; }
+.draft-bar > span { margin-right:auto; }
+.delete-undo,.play-controls { position:fixed; z-index:1003; padding:10px 16px; border-radius:24px; display:flex; align-items:center; gap:12px; left:50%; transform:translateX(-50%); max-width:calc(100vw - 24px); }
+.delete-undo { bottom:calc(92px + env(safe-area-inset-bottom)); font-size:14px; }
+.delete-undo span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.delete-undo button { white-space:nowrap; }
+.play-controls { bottom:24px; }
+.play-controls select { color:var(--ink); font:inherit; background:var(--surface); border:none; border-radius:8px; }
+.play-controls input { accent-color:var(--accent); width:clamp(128px,18vw,250px); }
+.sheet-handle { display:none; }
+body:has(.overview) .zoom-slider { bottom:282px; }
+@media(max-width:1000px) {
+  .play-controls { bottom:calc(80px + env(safe-area-inset-bottom)); }
+}
+@media(max-width:720px) {
+  .app-shell .brand,.app-shell .top-actions { top:calc(10px + env(safe-area-inset-top)); }
+  .app-shell .searchbar { top:calc(62px + env(safe-area-inset-top)); }
+  .app-shell .detail-panel { height:46dvh; max-height:calc(100dvh - 140px); bottom:calc(8px + env(safe-area-inset-bottom)); transition:height .22s ease,transform .24s ease,opacity .2s; }
+  .app-shell .detail-panel.expanded { height:70dvh; }
+  .detail-panel:not(.expanded) .detail-hero { height:clamp(98px,16dvh,145px); }
+  .detail-panel .detail-body { min-height:0; padding:12px 14px 16px; overscroll-behavior:contain; }
+  .detail-body > * { flex-shrink:0; }
+  .sheet-handle { display:grid; place-items:center; flex:0 0 24px; background:var(--surface); border:0; cursor:ns-resize; touch-action:none; }
+  .sheet-handle i { background:var(--ink-2); opacity:.4; height:4px; width:42px; border-radius:4px; }
+  .app-shell .onboarding { padding:16px; }
+  .onboarding .ob-kicker { display:none; }
+  .app-shell .onboarding h2 { font-size:19px; margin:0 0 6px; }
+  .app-shell .onboarding p { margin:6px 0; font-size:13px; }
+  .app-shell .onboarding .ob-actions { margin-top:10px; gap:6px; }
+  .ob-actions .btn { padding:8px 10px; }
+  .app-shell .onboarding-wrap { bottom:calc(112px + env(safe-area-inset-bottom)); }
+  .app-shell:has(.onboarding) .fab-wrap { bottom:calc(12px + env(safe-area-inset-bottom)); }
+  .app-shell:has(.onboarding) .round-btn,.app-shell:has(.onboarding) .zoom-slider { display:none; }
+  .app-shell:has(.onboarding) .fab { width:50px; height:50px; }
+  .app-shell:has(.detail-panel) :is(.zoom-slider,.fab-wrap,.map-tools,.fog-legend) { visibility:hidden; }
+  .app-shell .fab-wrap { bottom:calc(88px + env(safe-area-inset-bottom)); }
+  body:has(.overview) .zoom-slider { bottom:calc(260px + env(safe-area-inset-bottom)); }
+  .app-shell:has(.play-controls) .fog-legend { bottom:calc(132px + env(safe-area-inset-bottom)); }
+  .app-shell:has(.detail-panel) .play-controls { visibility:hidden; }
+  .app-shell .play-controls, .app-shell .delete-undo {
+    left:calc(50% - 38px); max-width:calc(100vw - 100px); width:max-content;
+    gap:8px; padding:10px 12px;
+  }
+  .app-shell .play-controls input { min-width:64px; flex-shrink:1; }
+  .app-shell:has(.delete-undo) .play-controls { visibility:hidden; }
+  .top-actions { max-width:calc(100vw - 125px); }
+  .top-actions .nav-btn { padding:7px; }
+  .top-actions .nav-badge { max-width:44px; }
+  .top-actions:has(.nav-badge) { gap:1px; }
+  .app-shell:has(.nav-badge) .brand-text {display:none}
+  .app-shell:has(.nav-badge) .brand {padding:6px;}
+  .top-actions:has(.nav-badge) {max-width:calc(100vw - 74px);}
+}
+@media(max-width:384px) {
+  .brand-text {display:none}
+  .app-shell .brand {padding:6px;}
+  .app-shell .top-actions {gap:1px; max-width:calc(100vw - 74px);}
+  .top-actions .nav-btn {padding:6px;}
+  .top-actions .nav-divider {display:none}
+  .ob-actions .btn {font-size:12px; padding:8px;}
+}
+@media(max-width:355px) {
+  .top-actions .nav-badge {display:none}
+  .app-shell .map-tools .tool-btn {padding:0 5px;}
+}
+@media(max-height:620px) {
+  .app-shell .zoom-slider {--zoom-track:48px;}
+  .app-shell .onboarding p:not(.demo-note) {display:none}
+}
+@media(max-height:540px) {
+  .app-shell .zoom-slider {display:none}
+}

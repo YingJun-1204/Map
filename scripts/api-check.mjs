@@ -57,8 +57,9 @@ function readCode(email, purpose) {
 const wrong6 = (good) => (good === '000000' ? '111111' : '000000');
 
 let cookie = '';
-async function call(p, { method = 'GET', json, body, book, raw = false } = {}) {
+async function call(p, { method = 'GET', json, body, book, summary = false, raw = false } = {}) {
   const headers = {};
+  if (summary) headers['X-Manji-View'] = 'summary';
   if (book) headers['X-Manji-Book'] = String(book);
   if (cookie) headers.Cookie = cookie;
   let payload;
@@ -97,10 +98,13 @@ check('健康检查', health.ok === true);
   check('index.html 带 CSP 且 no-cache', csp.includes("default-src 'self'") && (html.headers.get('cache-control') || '').includes('no-cache'));
   check('安全响应头 nosniff', html.headers.get('x-content-type-options') === 'nosniff');
   const text = await html.text();
-  const asset = /\/assets\/([^"']+\.js)/.exec(text)?.[1];
+  const asset = /\/assets\/(index-[^"']+\.js)/.exec(text)?.[1];
   const js = await fetch(`${BASE}/assets/${asset}`, { headers: { 'Accept-Encoding': 'gzip' } });
   check('静态 JS 长缓存 immutable', (js.headers.get('cache-control') || '').includes('immutable'));
   check('静态 JS 走 gzip 压缩', (js.headers.get('content-encoding') === 'gzip'));
+  const br = await fetch(BASE+'/assets/'+asset, {headers:{'Accept-Encoding':'br'}});
+  check('Brotli 预压缩脚本与 gzip 解压后完全相同', br.headers.get('content-encoding')==='br' &&
+    br.headers.get('vary')?.includes('Accept-Encoding') && (await br.text())===(await js.text()));
   const ctype = js.headers.get('content-type') || '';
   check('JS 内容类型正确', ctype.includes('javascript'));
 }
@@ -324,7 +328,7 @@ const switchTo = (book, id) => call('/api/book', { method: 'POST', book, json: {
 check('切回旧册，另一标签仍能访问新册', (await switchTo(bookB.id, bookA.id)).data.footprints.length === 2 &&
   (await call('/api/footprints', { book: bookB.id })).data.footprints[0].id === isolated.data.footprint.id);
 const removeBook = (props={}) => call('/api/books/' + bookB.id, { method: 'DELETE', book: bookB.id,
-  json: { name: '短途', footprints: 1, photos: 1, ...props } });
+  json: { name: '短途', footprints: 1, photos: 1, version: isolated.data.footprint.id+':2', ...props } });
 check('删除时复核册名、足迹和照片数量', (await removeBook({ name: '旅行' })).status === 409 &&
   (await removeBook({ footprints: 0 })).status === 409 && (await removeBook({ photos: 0 })).status === 409);
 cookie = userBCookie;
@@ -356,14 +360,34 @@ check('他人无法删除该足迹', (await call(`/api/footprints/${fp.id}`, { m
 check('他人无法修改该足迹连线状态', (await call(`/api/footprints/${fp.id}/route`, { method: 'PATCH', json: { inRoute: false } })).status === 404);
 check('他人无法把该足迹加入自己的连线', (await save([legChange(afterModes[1],true)])).status === 409);
 cookie = userACookie1;
-check('删除连线测试第二站', (await call(`/api/footprints/${fp2.id}`, { method: 'DELETE' })).status === 200);
+const beforeDelete = (await call('/api/footprints')).data.footprints;
+const deleteArgs = id => ({method:'DELETE',json:{revision:beforeDelete.find(f=>f.id===id).revision}});
+check('拒绝旧页面删除', (await call('/api/footprints/'+fp.id,{method:'DELETE',json:{revision:fp.revision}})).status===409);
+check('删除连线测试第二站', (await call(`/api/footprints/${fp2.id}`, deleteArgs(fp2.id))).status === 200);
 
 // 8. 删除：记录与文件一起清掉
 const filesBeforeDelete = uploadCount();
-const del = await call(`/api/footprints/${fp.id}`, { method: 'DELETE' });
+const del = await call(`/api/footprints/${fp.id}`, deleteArgs(fp.id));
 await new Promise((r) => setTimeout(r, 200));
 check('删除足迹', del.status === 200);
 check('删除后照片与缩略图文件全部清理', uploadCount() === filesBeforeDelete - (cosMode ? 0 : 4) && await removed(upd.data.footprint.photos.flatMap(p => [p.url, p.thumbUrl])));
+
+// 数字坐标与相册面板一致。记录顺序、图片边界与长文必须在摘要切换到详情时保持不变。
+{
+  const fields = {...baseFields,notes:'旅行故事'.repeat(50)};
+  const rows = [{fields,count:2},{fields:{...fields,title:'第二站'},count:1}];
+  const batch = entries => call('/api/footprints', {method:'POST',body:fpForm(
+    {batch:JSON.stringify(entries)}, {photos:[photo,photo,photo],thumbs:[thumb,thumb,thumb]})});
+  const invalid = await batch([rows[0],{fields:{...fields,lat:123},count:1}]);
+  check('批次第二站无效时不会写入第一站', invalid.status===400 && !(await call('/api/footprints')).data.footprints.length);
+  const saved = (await batch(rows)).data.footprints;
+  check('相册批量写入，照片分配正确', saved?.length===2 && saved[0].photos.length===2 && saved[1].photos.length===1);
+  const brief = (await call('/api/footprints',{summary:true})).data.footprints.find(f=>f.id===saved[0].id);
+  check('列表只读取首张照片与笔记摘要', brief.partial && brief.photoCount===2 && brief.photos.length===1 && brief.notes.length===48);
+  const full = (await call('/api/footprints/'+brief.id)).data.footprint;
+  check('详情返回完整笔记和全部照片', full.notes===fields.notes && full.photos.length===2);
+  for (const f of saved) await call('/api/footprints/'+f.id,{method:'DELETE',json:{revision:f.revision}});
+}
 
 // 8.5 账号安全：登录邮箱 / 修改密码 / 邮箱找回密码 / 旧会话失效
 const security0 = await call('/api/account/security');

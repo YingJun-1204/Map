@@ -131,7 +131,7 @@ try {
   check('超额编辑后原足迹保持不变且新文件已清理', fpAfter?.photos?.length === 1 && uploadCount() === diskCount, `photos=${fpAfter?.photos?.length} files=${uploadCount()}`);
 
   // 6. 删除足迹后容量归零、文件清空
-  const del = await call(`/api/footprints/${fp1.id}`, { method: 'DELETE' });
+  const del = await call(`/api/footprints/${fp1.id}`, { method: 'DELETE', json: { revision: fpAfter.revision } });
   await sleep(200);
   check('删除足迹后容量归零', del.status === 200 && del.data.storage?.usedBytes === 0 && del.data.storage?.photoCount === 0, JSON.stringify(del.data));
   check('删除后上传目录清空', uploadCount() === 0, `当前 ${uploadCount()}`);

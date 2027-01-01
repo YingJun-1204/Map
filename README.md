@@ -10,7 +10,7 @@
 把走过的路，留在地图上。一个自托管的个人旅行记录网站：在高德底图上搜索地点、标记足迹、上传照片、写下一站的故事，按时间线回看自己的旅行轨迹。
 
 - 开发与验证在 [MapAdv](https://github.com/YingJun-1204/MapAdv) 进行。确认发布后才将已验证的改动同步到[正式仓 Map](https://github.com/YingJun-1204/Map)，再按确认范围部署网页版、发布安装包和更新官网自动更新源。
-- [下载漫迹 · Windows x64](https://map.mossnest.cn/download/manji/tauri/2.0.2/漫迹.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
+- [下载漫迹 · Windows x64](https://map.mossnest.cn/download/manji/tauri/2.0.3/漫迹.exe) · [GitHub Releases](https://github.com/YingJun-1204/Map/releases)
 - 在线体验：<https://map.mossnest.cn>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)（逐版本记录新增、改进与修复）
 
@@ -328,7 +328,7 @@ sudo certbot certificates -d map.mossnest.cn   # 查看证书有效期
 
 ## Windows 桌面版
 
-[下载漫迹 · v2.0.2](https://github.com/YingJun-1204/Map/releases/tag/v2.0.2) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
+[下载漫迹 · v2.0.3](https://github.com/YingJun-1204/Map/releases/tag/v2.0.3) · [构建与验证](native/README.md) · [万条足迹测试](native/LARGE-MAP.md)
 
 Windows x64 使用 Tauri 2、Rust、SQLite 与系统 WebView2，和网页版共用 Vue 3 界面。免登录，足迹和照片保存在本机。浏览过的地图可离线查看，缓存上限 256 MiB。未缓存区域和地点搜索需要联网。
 
